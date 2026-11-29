@@ -1,0 +1,23 @@
+export declare const NS = "dsh-tab-plugin";
+export declare const zh: {
+    readonly 'tabs.label': "会话标签页";
+    readonly 'empty.title': "没有打开的会话";
+    readonly 'empty.hint': "从左侧打开会话，或点「＋」新建会话。";
+    readonly 'empty.filtered': "这里还没有打开的标签页";
+    readonly 'empty.create': "新建会话";
+    readonly 'filter.all': "全部工作区";
+    readonly 'filter.ungrouped': "未分组";
+    readonly 'filter.label': "筛选工作区（{name}）";
+    readonly 'tab.untitled': "新会话页";
+    readonly 'tab.running': "进行中";
+    readonly 'tab.close': "关闭标签页";
+    readonly 'tab.create': "新建标签页";
+    readonly 'tab.createIn': "在「{name}」中新建会话";
+    readonly 'tab.creating': "正在新建标签页";
+    readonly 'error.create': "未能新建会话，请重试。";
+    readonly 'error.open': "未能打开会话，请重试。";
+    readonly 'error.close': "未能关闭标签页，请重试。";
+    readonly 'error.filter': "未能切换工作区，请重试。";
+};
+export type TabKey = keyof typeof zh;
+export declare const en: Record<TabKey, string>;

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "dsh-tab-plugin",
+    "description": "Switch between conversations in one window, create a separate session with the plus button, and reopen a closed tab from the sidebar."
+  }
+}

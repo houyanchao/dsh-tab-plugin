@@ -1,0 +1,13 @@
+.label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: min(16ch, 16vw);
+  color: var(--dsw-alias-label-secondary, GrayText);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.label svg { flex: none; }
+.label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
