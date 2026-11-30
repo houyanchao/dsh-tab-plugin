@@ -2,7 +2,7 @@
 
 <img src="./docs/tab-mark-index.png" alt="会话标签栏 Logo" width="96" height="96">
 
-# [DSH](https://deepseek-harness.github.io/deepseek-harness/) 标签栏插件
+### [DSH](https://deepseek-harness.github.io/deepseek-harness/) 会话标签栏插件
 
 像浏览器一样，每个会话一个标签，高效切换。
 
