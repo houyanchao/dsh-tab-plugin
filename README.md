@@ -1,6 +1,8 @@
 <div align="center">
 
-# dsh-tab-plugin
+<img src="./docs/tab-mark-index.png" alt="会话标签栏 Logo" width="96" height="96">
+
+# DSH 会话标签栏
 
 **[DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) 会话标签页插件**
 
