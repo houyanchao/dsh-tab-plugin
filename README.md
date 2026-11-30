@@ -15,13 +15,13 @@
 
 </div>
 
-## 📖 dsh-tab-plugin 是什么？
+## 📖 关于 dsh-tab-plugin 插件
 
 等一轮长回复时，你可以点会话区顶部的「＋」另开一个问题，再点原来的标签回去看进度。已经在左侧栏打开过的会话都会出现在标签栏里，往返几个话题时可以直接点选。
 
-![在 DSH 中切换首页文案、导航交互和上线清单，打开一个空白会话，再关闭它返回原来的工作。](./docs/session-tabs-demo.gif)
+![在 tab 项目中点击标签，在代码审查和 README 优化会话之间来回切换。](./docs/session-tabs-demo.gif)
 
-动图录制于 0.1.3，明暗主题截图来自 0.1.7。[浅色截图](./docs/session-tabs.png) · [深色截图](./docs/session-tabs-dark.png)
+明暗主题截图来自 0.1.7。[浅色截图](./docs/session-tabs.png) · [深色截图](./docs/session-tabs-dark.png)
 
 ## ✨ 功能特性
 
