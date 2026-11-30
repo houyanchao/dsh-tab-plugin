@@ -19,7 +19,7 @@ Switch conversations · Create a new session · Close a tab
 
 While a long reply is being generated, click **+** at the top of the conversation to ask a separate question. Click the original tab to check on the reply. Conversations you open from the sidebar join the same tab strip, so you can switch between topics in one window.
 
-![Click the tabs to switch between code review and README editing in the tab workspace.](./docs/session-tabs-demo.gif)
+![In the full DSH window, switch between sessions in the tab workspace, create a session with the plus button, and switch to a session in the timeline workspace.](./docs/session-tabs-demo.gif)
 
 Both theme screenshots show version 0.1.7. [Light mode](./docs/session-tabs.png) · [Dark mode](./docs/session-tabs-dark.png)
 

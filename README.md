@@ -19,7 +19,7 @@
 
 给 DSH 加一个会话标签栏。一个窗口里打开多个会话，点顶部标签就能来回切换会话。标签按工作区自动分组，点组名即可收起。哪些会话正在回复、哪些回复还没看，直接看标签就知道。
 
-![在 tab 项目中点击标签，在代码审查和 README 优化会话之间来回切换。](./docs/session-tabs-demo.gif)
+![在 DSH 的完整页面里切换 tab 项目的会话，点击加号新建会话，再切换到 timeline 项目的会话。](./docs/session-tabs-demo.gif)
 
 ## ✨ 功能特性
 
@@ -32,13 +32,13 @@
 
 ## 📦 安装
 
-### 客户端安装
+### 方式 1 · 从 DSH 客户端安装
 
 打开 [DeepSeek Harness](https://www.deepseek.com/harness/) 的「插件」→「添加插件」，输入 `dsh-tab-plugin`，点击「安装」。
 
 ![DeepSeek Harness 的「添加插件」入口和包名输入框](./docs/install-client.png)
 
-### 命令行安装
+### 方式 2 · 命令行安装
 
 ```bash
 dsh plugin --profile web add dsh-tab-plugin
