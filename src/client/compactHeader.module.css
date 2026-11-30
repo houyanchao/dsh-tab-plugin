@@ -1,0 +1,136 @@
+/* The slot renderer uses display:contents anchors. In 0.1 the session slot owns
+   the header; in 0.2 it sits inside conversation.header. Only compact a native
+   header with a views row while this plugin actually shows the selected tab. */
+.anchor:has([role='tab'][aria-selected='true'])
+  ~ :is([data-slot='conversation.session.header'], [data-slot='conversation.header'])
+  > header:not([aria-hidden='true']):has([data-conversation-header-corner]):is(
+    :has(> [role='tablist']),
+    :has(> [data-slot='conversation.session.header'] > div > [data-conversation-tabs])
+  ) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 38px;
+  /* The first view label lines up with the first group name in the strip above. */
+  padding: 1px 12px 0 max(9px, var(--dsh-frame-leading-clearance, 0px));
+
+  & > [data-conversation-header-leading] {
+    order: 0;
+  }
+
+  /* Without an occupant the 0.2 leading seat would still take a column gap. */
+  & > [data-conversation-header-leading]:empty,
+  & > [data-conversation-header-leading]:has(> [data-slot='conversation.header.leading']:only-child:empty) {
+    display: none;
+  }
+
+  /* Leave the whole views row intact, including the 0.2 overflow menu and
+     the element the host measures to decide how many views it can show. */
+  & > [role='tablist'],
+  & > [data-slot='conversation.session.header'] > div:has(> [data-conversation-tabs]) {
+    order: 1;
+    flex: 1 1 10rem;
+    align-self: stretch;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: 12px;
+    min-width: 0;
+    width: auto;
+    min-height: 35px;
+    margin: 0;
+    padding: 0;
+
+    & > [data-conversation-tabs] ~ * { -webkit-app-region: no-drag; }
+    /* The host lifts More to its baseline-aligned row; this row centers it. */
+    & > [data-conversation-tabs] ~ * > button { margin-block: 0; }
+
+    & > [data-conversation-tabs] {
+      align-items: stretch;
+      align-self: stretch;
+      flex-wrap: nowrap;
+      gap: 0;
+      /* Some profiles expose every view without registering a More menu. */
+      max-width: 100%;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    &[role='tablist'] {
+      overflow-x: auto;
+      scrollbar-width: none;
+      gap: 0;
+    }
+
+    & > button[role='tab'],
+    & > [data-conversation-tabs] > button[role='tab'] {
+      /* 0.2 insets the active bar by this amount; keep it equal to the padding. */
+      --dsh-tab-hit-inline: 8px;
+      flex: none;
+      align-self: stretch;
+      min-height: 34px;
+      margin: 0;
+      padding: 0 var(--dsh-tab-hit-inline);
+      white-space: nowrap;
+      transition: color var(--ds-transition-duration-fast, 100ms) ease-out;
+      -webkit-app-region: no-drag;
+
+      @media (hover: hover) {
+        &:not([aria-selected='true']):hover { color: var(--dsw-alias-label-secondary, CanvasText); }
+      }
+    }
+  }
+
+  & > div:has(> [data-conversation-header-corner]),
+  & > [data-slot='conversation.session.header'] > div:has(> [data-conversation-header-corner]) {
+    order: 2;
+    flex: 0 1 auto;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 34px;
+    margin-inline-start: auto;
+    padding: 0;
+    /* Let the host buttons' intrinsic widths reserve their own space. */
+    container-type: normal;
+
+    & > div:has(> nav + div > [data-slot='conversation.session.header.actions']) {
+      flex: 0 1 auto;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+      margin: 0;
+      padding: 0;
+      mask-image: none;
+      overflow: visible;
+    }
+
+    & > div > div:has(> [data-slot='conversation.session.header.actions']),
+    & > div:has(> [data-slot='conversation.session.header.utilities']) {
+      flex-wrap: wrap;
+      max-width: 100%;
+      gap: 4px;
+      margin: 0;
+    }
+
+    & > [data-conversation-header-corner] { margin: 0; }
+    & > div > nav { -webkit-app-region: no-drag; }
+
+    /* Only the host's plain current crumb is redundant: the tab shows the title
+       and, in 0.2, carries the session context menu. Leave ancestry and
+       arbitrary content contributed through the lineage outlet untouched. */
+    & > div > nav > span:only-child > :is(button:disabled, span):first-child:has(+ [data-slot='conversation.session.header.lineage']) {
+      display: none;
+    }
+
+    /* With nothing else in it, drop the whole breadcrumb, including the
+       focusable menu trigger 0.2 puts on the crumb's wrapper. */
+    & > div > nav:has(> span:only-child > :is(button:disabled, span):first-child + [data-slot='conversation.session.header.lineage']:empty) {
+      display: none;
+    }
+  }
+}

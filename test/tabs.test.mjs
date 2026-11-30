@@ -92,6 +92,25 @@ function mount(h) {
 
 const flush = () => Promise.resolve()
 const ids = c => c.getSnapshot().tabs.map(t => t.id)
+test('group colors follow the strip from left to right and count only groups with open tabs', async () => {
+  const h = projectWindow(true)
+  const extra = { ...workspace('extra', ['spare']), path: '/projects/extra' }
+  h.wsList.set({ ...h.wsList.getSnapshot(), items: [extra, ...h.wsList.getSnapshot().items] })
+  h.row('spare', { title: 'Spare' })
+  const c = mount(h)
+  c.open('chart')
+  assert.deepEqual([...c.getSnapshot().workspaceColorSlots], [['board', 0]])
+  c.open('api')
+  assert.deepEqual([...c.getSnapshot().workspaceColorSlots], [['site', 0], ['board', 1]])
+  const before = c.getSnapshot().workspaceColorSlots
+  c.open('loose')
+  c.toggleGroup('site')
+  assert.equal(c.getSnapshot().workspaceColorSlots, before)
+  c.close('api')
+  assert.deepEqual([...c.getSnapshot().workspaceColorSlots], [['board', 0]])
+  c.dispose()
+})
+
 for (const modern of [false, true]) {
   const version = modern ? '0.2' : '0.1'
   test(version + ' observes navigation, closes a neighbor, and reopens the last tab from the sidebar', async () => {
@@ -146,20 +165,17 @@ for (const modern of [false, true]) {
     c.dispose()
   })
 
-  test(version + ' always creates a separate conversation in the owning workspace and serializes double-clicks', async () => {
-    const h = host(modern, ['a','b'], [workspace('old',['a']), workspace('owner',['b'])])
-    h.row('b',{ blank:true })
-    h.open('b')
+  test(version + ' makes a fresh blank for every click even when the current session is blank', async () => {
+    const h = host(modern)
     const c = mount(h)
-    const first = c.create()
-    assert.equal(first, c.create())
-    assert.equal(c.getSnapshot().creating,true)
-    await first
-    await c.create()
-    assert.deepEqual(h.createCalls,[{workspaceId:'owner'},{workspaceId:'owner'}])
-    assert.deepEqual(ids(c),['b','new-1','new-2'])
-    assert.equal(c.getSnapshot().activeId,'new-2')
-    assert.equal(c.getSnapshot().creating,false)
+    c.open('a')
+    c.open('b')
+    h.row('b', { blank: true })
+    await Promise.all([c.create(), c.create()])
+    assert.deepEqual(ids(c), ['a', 'b', 'new-1', 'new-2'])
+    assert.deepEqual(h.createCalls, [{ workspaceId: 'project' }, { workspaceId: 'project' }])
+    assert.equal(h.panel.getSnapshot().activePanelId, null)
+    assert.equal(c.getSnapshot().activeId, 'new-2')
     c.dispose()
   })
 }
@@ -170,18 +186,27 @@ test('restores valid tab IDs in order from partially invalid window state', () =
   h.data.set(key, JSON.stringify({ ids: ['b', '', null, 'b', 'a'], recent: ['a', 'missing', 'a'] }))
   const c = mount(h)
   assert.deepEqual(ids(c), ['b', 'a'])
-  assert.deepEqual(JSON.parse(h.data.get(key)), { ids: ['b', 'a'], empty: false, recent: ['a'] })
+  const saved = JSON.parse(h.data.get(key))
+  assert.deepEqual(saved.ids, ['b', 'a'])
+  assert.equal(saved.empty, false)
+  assert.deepEqual(saved.recent, ['a'])
   c.dispose()
 })
 
-test('the first plus on a fresh profile uses the host default directory without opening a picker', async () => {
-  const h = host(true, [], [])
-  const c = createTabController(h.ctx)
-  await c.create()
-  assert.deepEqual(h.createCalls, [{}])
-  assert.deepEqual(ids(c), ['new-1'])
-  assert.equal(c.getSnapshot().activeId, 'new-1')
-  assert.equal(c.getSnapshot().tabs[0].title, '')
+test('keeps saved collapse preferences while workspaces load and drops removed workspaces when ready', async () => {
+  const h = projectWindow(true)
+  const key = 'dsh-tab-plugin.window.v1'
+  h.data.set(key, JSON.stringify({
+    ids: ['api', 'loose'], collapsedWorkspaceIds: ['site', '', 'site', 34, 'removed'],
+  }))
+  const ready = h.wsList.getSnapshot()
+  h.wsList.set({ ...ready, phase: 'pending', items: [] })
+  const c = mount(h)
+  assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site', 'removed'])
+  h.wsList.set(ready)
+  await flush()
+  assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+  assert.deepEqual(JSON.parse(h.data.get(key)).collapsedWorkspaceIds, ['site'])
   c.dispose()
 })
 
@@ -210,6 +235,89 @@ test('closing the active tab skips a neighbor that the sidebar just archived', (
   c.close('a')
   assert.deepEqual(ids(c), ['c'])
   assert.equal(c.getSnapshot().activeId, 'c')
+  c.dispose()
+})
+
+test('a background run that finishes stays unread until its tab is opened, and survives a refresh', async () => {
+  const h = host(true)
+  const c = mount(h)
+  for (const id of ['a', 'b', 'c']) c.open(id)
+  const unread = () => c.getSnapshot().tabs.filter(tab => tab.unread).map(tab => [tab.id, tab.unread])
+  h.row('a', { running: true })
+  h.row('c', { running: true })
+  await flush()
+  assert.deepEqual(unread(), [])
+  h.row('a', { running: false })
+  h.row('c', { running: false })
+  await flush()
+  assert.deepEqual(unread(), [['a', 'done']])
+
+  c.dispose()
+  const again = mount(h)
+  assert.deepEqual(again.getSnapshot().tabs.filter(tab => tab.unread).map(tab => tab.id), ['a'])
+  again.open('a')
+  assert.deepEqual(again.getSnapshot().tabs.filter(tab => tab.unread), [])
+  again.open('c')
+  h.row('a', { running: true })
+  await flush()
+  h.row('a', { running: false })
+  await flush()
+  assert.equal(again.getSnapshot().tabs.find(tab => tab.id === 'a').unread, 'done')
+  h.row('a', { running: true })
+  await flush()
+  assert.equal(again.getSnapshot().tabs.find(tab => tab.id === 'a').unread, undefined)
+  again.dispose()
+})
+
+test('0.1 reads the catalog completion when a background run starts and finishes before the next sync', async () => {
+  const h = host(false)
+  const c = mount(h)
+  c.open('a')
+  c.open('b')
+  h.row('a', { running: true })
+  h.row('a', { running: false, completed: true })
+  await flush()
+  assert.equal(c.getSnapshot().tabs[0].unread, 'done')
+  c.dispose()
+
+  // Reload resets the host's in-memory completion record.
+  h.row('a', { completed: undefined })
+  const again = mount(h)
+  assert.equal(again.getSnapshot().tabs[0].unread, 'done')
+  again.open('a')
+  again.open('b')
+  assert.equal(again.getSnapshot().tabs[0].unread, undefined)
+  again.dispose()
+})
+
+test('the host read state replaces the window record while it is followed', async () => {
+  const h = host(true)
+  const c = mount(h)
+  for (const id of ['a', 'b', 'c']) c.open(id)
+  h.row('a', { running: true })
+  await flush()
+  h.row('a', { running: false })
+  await flush()
+  const status = store(new Map([
+    ['b', { completionUnread: true, completionFailed: true }],
+  ]))
+  const stop = c.followStatus(status)
+  const unread = () => c.getSnapshot().tabs.filter(tab => tab.unread).map(tab => [tab.id, tab.unread])
+  assert.deepEqual(unread(), [['b', 'failed']])
+  // The user can mark the currently selected session unread from its menu.
+  status.set(new Map([...status.getSnapshot(), ['c', { completionUnread: true }]]))
+  await flush()
+  assert.deepEqual(unread(), [['b', 'failed'], ['c', 'done']])
+  status.set(new Map([['a', { completionUnread: true }]]))
+  await flush()
+  assert.deepEqual(unread(), [['a', 'done']])
+  h.row('a', { running: true })
+  await flush()
+  assert.deepEqual(unread(), [])
+  stop()
+  await flush()
+  assert.equal(status.listenerCount(), 0)
+  assert.deepEqual(unread(), [])
   c.dispose()
 })
 
@@ -251,15 +359,15 @@ test('navigation during creation keeps the newly created session as a background
   c.dispose()
 })
 
-test('a failed create unlocks the plus button and keeps the current session available for a retry', async () => {
-  const h = host(false)
+test('a failed create leaves the current session available and can be retried', async () => {
+  const h = host(true)
   h.open('a')
   const c = mount(h)
   const create = h.ctx.sessions.create
   h.ctx.sessions.create = async () => { throw new Error('offline') }
   await assert.rejects(c.create(), /offline/)
-  assert.equal(c.getSnapshot().creating, false)
   assert.equal(c.getSnapshot().activeId, 'a')
+  assert.deepEqual(ids(c), ['a'])
   h.ctx.sessions.create = create
   await c.create()
   assert.equal(c.getSnapshot().activeId, 'new-1')
@@ -295,43 +403,6 @@ test('legacy host automatic selection behind the restored empty panel does not r
   c.dispose()
 })
 
-test('an ungrouped chat keeps its cwd without adding an unrelated workspace', async () => {
-  const h = host(true, ['a'],[workspace('other')])
-  h.row('a', {cwd:'/ungrouped'})
-  h.open('a')
-  const c = mount(h)
-  await c.create()
-  assert.deepEqual(h.createCalls,[{cwd:'/ungrouped'}])
-  c.dispose()
-})
-
-test('creating after closing the last ungrouped chat keeps its directory on a host that clears selection', async () => {
-  const h = host(false, ['a', 'b'], [workspace('other', ['b'])])
-  h.row('a', { cwd: '/ungrouped' })
-  const c = mount(h)
-  c.open('b')
-  c.open('a')
-  c.close('b')
-  c.close('a')
-  await c.create()
-  assert.deepEqual(h.createCalls, [{ cwd: '/ungrouped' }])
-  c.dispose()
-})
-
-test('a new window can choose the destination of its first tab before opening a conversation', async () => {
-  const h = host(true, [], [workspace('site'), workspace('board')])
-  const c = mount(h)
-  assert.equal(c.getSnapshot().scope, null)
-  assert.deepEqual(c.getSnapshot().workspaces.map(item => item.id), ['site', 'board'])
-  c.setScope('board')
-  assert.deepEqual(ids(c), [])
-  assert.deepEqual(h.createCalls, [])
-  await c.create()
-  assert.deepEqual(h.createCalls, [{ workspaceId: 'board' }])
-  assert.equal(c.getSnapshot().activeId, 'new-1')
-  c.dispose()
-})
-
 function projectWindow(modern) {
   const site = { ...workspace('site', ['api', 'home']), title: '网站重构', path: '/projects/website' }
   const board = { ...workspace('board', ['chart', 'metrics']), title: '数据看板', path: '/projects/dashboard' }
@@ -346,158 +417,395 @@ function projectWindow(modern) {
 for (const modern of [false, true]) {
   const version = modern ? '0.2' : '0.1'
 
-  test(version + ' filters an interleaved window and creates in the workspace shown beside plus', async () => {
+  test(version + ' groups interleaved sessions and creates in the host’s current workspace before recent activity', async () => {
     const h = projectWindow(modern)
     const c = mount(h)
     for (const id of ['api', 'chart', 'home', 'api']) c.open(id)
     const initial = c.getSnapshot()
-    assert.equal(initial.scope, null)
-    assert.equal(initial.hasUngrouped, false)
-    assert.equal(initial.createWorkspaceName, '网站重构')
     assert.deepEqual(initial.tabs.map(t => [t.title, t.workspaceId]), [
-      ['接口联调', 'site'], ['图表配色', 'board'], ['首页布局', 'site'],
+      ['接口联调', 'site'], ['首页布局', 'site'], ['图表配色', 'board'],
     ])
 
-    c.setScope('board')
-    assert.deepEqual(ids(c), ['chart'])
-    assert.equal(c.getSnapshot().activeId, 'chart')
-    assert.equal(c.getSnapshot().createWorkspaceName, '数据看板')
+    h.row('home', { updatedAt: 100 })
+    c.open('chart')
     await c.create()
-    assert.deepEqual(ids(c), ['chart', 'new-1'])
-    assert.equal(c.getSnapshot().activeId, 'new-1')
-
-    c.setScope(null)
-    assert.deepEqual(ids(c), ['api', 'chart', 'home', 'new-1'])
+    assert.deepEqual(ids(c), ['api', 'home', 'chart', 'new-1'])
     assert.equal(c.getSnapshot().activeId, 'new-1')
     c.open('home')
-    assert.equal(c.getSnapshot().createWorkspaceName, '网站重构')
     await c.create()
-    assert.equal(c.getSnapshot().scope, null)
     assert.deepEqual(h.createCalls, [{ workspaceId: 'board' }, { workspaceId: 'site' }])
-    assert.deepEqual(ids(c), ['api', 'chart', 'home', 'new-1', 'new-2'])
-    assert.equal(c.getSnapshot().tabs.at(-1).workspaceId, 'site')
+    assert.deepEqual(ids(c), ['api', 'home', 'new-2', 'chart', 'new-1'])
+    assert.equal(c.getSnapshot().tabs.find(tab => tab.id === 'new-2').workspaceId, 'site')
     c.dispose()
   })
 
-  test(version + ' sidebar visits follow the chosen scope but leave an all-workspaces strip unfiltered', async () => {
+  test(version + ' starting from an ungrouped session does not inherit its working directory', async () => {
     const h = projectWindow(modern)
     const c = mount(h)
     c.open('api')
     c.open('chart')
     h.open('home')
     await flush()
-    assert.equal(c.getSnapshot().scope, null)
-    c.setScope('site')
     h.open('metrics')
     await flush()
-    assert.equal(c.getSnapshot().scope, 'board')
-    assert.deepEqual(ids(c), ['chart', 'metrics'])
+    assert.deepEqual(ids(c), ['api', 'home', 'chart', 'metrics'])
     assert.equal(c.getSnapshot().activeId, 'metrics')
     h.open('loose')
     await flush()
-    assert.equal(c.getSnapshot().scope, '')
-    assert.equal(c.getSnapshot().hasUngrouped, true)
-    assert.equal(c.getSnapshot().createWorkspaceName, null)
-    assert.deepEqual(ids(c), ['loose'])
+    assert.deepEqual(ids(c), ['api', 'home', 'chart', 'metrics', 'loose'])
+    h.row('home', { updatedAt: 18 })
     await c.create()
-    assert.deepEqual(h.createCalls, [{ cwd: '/separate-checkout' }])
-    assert.deepEqual(ids(c), ['loose', 'new-1'])
-    assert.equal(c.getSnapshot().tabs.at(-1).workspaceId, '')
-    c.setScope(null)
-    assert.deepEqual(ids(c), ['api', 'chart', 'home', 'metrics', 'loose', 'new-1'])
+    assert.deepEqual(h.createCalls, [{ workspaceId: 'site' }])
+    assert.deepEqual(ids(c), ['api', 'home', 'new-1', 'chart', 'metrics', 'loose'])
     c.dispose()
   })
 
-  test(version + ' restores an empty scoped panel without exposing or closing another workspace’s tabs', async () => {
+  test(version + ' restores all tabs from a formerly filtered window and keeps a valid host selection', () => {
     const h = projectWindow(modern)
+    const key = 'dsh-tab-plugin.window.v1'
+    h.data.set(key, JSON.stringify({ ids: ['api', 'chart', 'loose'], scope: 'site', recent: ['api'] }))
+    h.open('chart')
+    const c = mount(h)
+    assert.equal(c.getSnapshot().activeId, 'chart')
+    assert.deepEqual(ids(c), ['api', 'chart', 'loose'])
+    assert.equal(Object.hasOwn(JSON.parse(h.data.get(key)), 'scope'), false)
+    c.dispose()
+  })
+
+  test(version + ' starts fresh and ungrouped without a workspace, then follows late host membership', async () => {
+    const h = host(modern, [], [])
+    const c = mount(h)
+    await c.create()
+    assert.deepEqual(h.createCalls, [{}])
+    assert.equal(c.getSnapshot().activeId, 'new-1')
+    assert.equal(c.getSnapshot().tabs[0].workspaceId, '')
+    const state = h.wsList.getSnapshot()
+    h.wsList.set({ ...state, items: [workspace('board')] })
+    await flush()
+    c.toggleGroup('board')
+    h.wsList.set({ ...state, items: [workspace('board', ['new-1'])] })
+    await flush()
+    assert.equal(c.getSnapshot().tabs[0].workspaceId, 'board')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, [])
+    c.dispose()
+  })
+
+  test(version + ' creates from the restored empty panel using the live host selection or its recent fallback', async () => {
+    const h = projectWindow(modern)
+    h.row('home', { updatedAt: 100 })
     let c = mount(h)
-    c.open('api')
     c.open('chart')
-    c.open('home')
-    c.setScope('board')
     c.close('chart')
+    c.dispose()
+    c = mount(h)
+    assert.equal(h.panel.getSnapshot().activePanelId, EMPTY_PANEL_ID)
+    await c.create()
+    // DSH 0.2 retains its main reference behind the empty panel. DSH 0.1 clears it.
+    const target = modern ? 'board' : 'site'
+    assert.deepEqual(h.createCalls, [{ workspaceId: target }])
+    assert.deepEqual(ids(c), ['new-1'])
+    assert.equal(c.getSnapshot().activeId, 'new-1')
+    assert.equal(c.getSnapshot().tabs[0].workspaceId, target)
+    c.dispose()
+  })
+
+  test(version + ' keeps the empty panel when every tab in an old filtered window has been removed', () => {
+    const h = projectWindow(modern)
+    const key = 'dsh-tab-plugin.window.v1'
+    h.data.set(key, JSON.stringify({ ids: ['api', 'gone'], empty: true, scope: 'board' }))
+    h.wsList.set({ ...h.wsList.getSnapshot(), archivedSessionIds: ['api'] })
+    h.open('chart')
+    const c = mount(h)
+    assert.deepEqual(ids(c), [])
+    assert.equal(c.getSnapshot().activeId, null)
+    assert.equal(h.panel.getSnapshot().activePanelId, EMPTY_PANEL_ID)
+    const saved = JSON.parse(h.data.get(key))
+    assert.deepEqual(saved.ids, [])
+    assert.equal(saved.empty, true)
+    assert.equal(Object.hasOwn(saved, 'scope'), false)
+    c.dispose()
+  })
+
+  test(version + ' preserves an intentionally empty panel with an unselected background tab', () => {
+    const h = projectWindow(modern)
+    h.data.set('dsh-tab-plugin.window.v1', JSON.stringify({ ids: ['home'], empty: true }))
+    h.open('chart')
+    const c = mount(h)
+    assert.deepEqual(ids(c), ['home'])
     assert.equal(c.getSnapshot().activeId, null)
     assert.equal(h.panel.getSnapshot().activePanelId, EMPTY_PANEL_ID)
     c.dispose()
+  })
+
+  test(version + ' keeps a collapsed active group through refresh and reveals a sidebar selection', async () => {
+    const h = projectWindow(modern)
+    let c = mount(h)
+    for (const id of ['loose', 'api', 'home']) c.open(id)
+    const allTabs = ['api', 'home', 'loose']
+    c.toggleGroup('missing')
+    c.toggleGroup('site')
+    c.toggleGroup('')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+    assert.deepEqual(ids(c), allTabs)
+    assert.equal(c.getSnapshot().activeId, 'home')
+    h.row('home', { running: true })
+    await flush()
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+    c.dispose()
 
     c = mount(h)
-    assert.deepEqual(ids(c), [])
-    assert.equal(c.getSnapshot().scope, 'board')
-    assert.equal(c.getSnapshot().createWorkspaceName, '数据看板')
-    assert.equal(c.getSnapshot().activeId, null)
+    assert.equal(c.getSnapshot().activeId, 'home')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+    h.open('api')
+    await flush()
+    assert.deepEqual(ids(c), allTabs)
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, [])
+    c.toggleGroup('site')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+    h.open('home')
+    await flush()
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, [])
+    assert.equal(c.getSnapshot().activeId, 'home')
+    h.open('loose')
+    await flush()
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, [])
+    assert.deepEqual(ids(c), allTabs)
+    c.dispose()
+  })
+
+  test(version + ' reorders only the target workspace and closes to the same group first', async () => {
+    const h = projectWindow(modern)
+    const c = mount(h)
+    for (const id of ['loose', 'chart', 'api', 'metrics', 'home']) c.open(id)
+    c.toggleGroup('site')
+    c.move('chart', 3)
+    assert.deepEqual(ids(c), ['api', 'home', 'metrics', 'chart', 'loose'])
+    c.move('chart', 1)
+    c.move('chart', 4)
+    c.move('chart', NaN)
+    assert.deepEqual(ids(c), ['api', 'home', 'metrics', 'chart', 'loose'])
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+    c.open('chart')
+    c.toggleGroup('board')
+    c.close('chart')
+    assert.equal(c.getSnapshot().activeId, 'metrics')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site', 'board'])
+
+    const ws = h.wsList.getSnapshot()
+    h.wsList.set({ ...ws, items: [...ws.items].reverse() })
+    await flush()
+    assert.deepEqual(ids(c), ['metrics', 'api', 'home', 'loose'])
+    c.close('loose')
+    c.close('metrics')
+    assert.equal(c.getSnapshot().activeId, 'api')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site', 'board'])
+    h.open('home')
+    await flush()
+    assert.equal(c.getSnapshot().activeId, 'home')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['board'])
+    c.dispose()
+  })
+
+  test(version + ' closes tabs to the right of a tab, across the strip or within its group', () => {
+    const h = projectWindow(modern)
+    const c = mount(h)
+    for (const id of ['api', 'home', 'chart', 'metrics', 'loose']) c.open(id)
+    assert.deepEqual(ids(c), ['api', 'home', 'chart', 'metrics', 'loose'])
+    c.open('metrics')
+    c.closeToRight('api', true)
+    assert.deepEqual(ids(c), ['api', 'chart', 'metrics', 'loose'])
+    assert.equal(c.getSnapshot().activeId, 'metrics')
+    c.closeToRight('loose', false)
+    c.closeToRight('loose', true)
+    c.closeToRight('unknown', false)
+    assert.deepEqual(ids(c), ['api', 'chart', 'metrics', 'loose'])
+
+    c.toggleGroup('board')
+    c.closeToRight('api', false)
+    assert.deepEqual(ids(c), ['api'])
+    assert.equal(c.getSnapshot().activeId, 'api')
+    assert.deepEqual(JSON.parse(h.data.get('dsh-tab-plugin.window.v1')).ids, ['api'])
+    c.dispose()
+  })
+
+  test(version + ' closing the last tab in a group skips collapsed groups in either direction', () => {
+    const h = host(modern, ['a', 'b', 'c'], [workspace('A', ['a']), workspace('B', ['b']), workspace('C', ['c'])])
+    const c = mount(h)
+    for (const id of ['b', 'c', 'a']) c.open(id)
+    c.toggleGroup('B')
+    c.close('a')
+    assert.equal(c.getSnapshot().activeId, 'c')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['B'])
+    c.open('a')
+    c.open('c')
+    c.close('c')
+    assert.equal(c.getSnapshot().activeId, 'a')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['B'])
+    c.dispose()
+  })
+
+}
+
+for (const modern of [false, true]) {
+  const version = modern ? '0.2' : '0.1'
+
+  test(version + ' uses workspace creation time without cataloged members and keeps host order for ties', async () => {
+    const h = host(modern, ['a', 'loose'], [workspace('first', ['not-in-list']), workspace('second'), workspace('third', ['a'])])
+    const c = mount(h)
+    c.open('loose')
     await c.create()
+    assert.deepEqual(h.createCalls, [{ workspaceId: 'first' }])
+    h.row('a', { updatedAt: Date.parse('2026-02-01') })
+    c.open('loose')
+    await c.create()
+    assert.deepEqual(h.createCalls[1], { workspaceId: 'third' })
+    c.dispose()
+  })
+
+  for (const feed of ['sessions', 'workspaces']) {
+    test(version + ' ignores the recent fallback while ' + feed + ' are pending but honors known current membership', async () => {
+      const h = projectWindow(modern)
+      const c = mount(h)
+      c.open('loose')
+      h.row('chart', { updatedAt: 9000 })
+      const store = feed === 'sessions' ? h.list : h.wsList
+      store.set({ ...store.getSnapshot(), phase: 'pending' })
+      await c.create()
+      assert.deepEqual(h.createCalls, [{}])
+      assert.equal(c.getSnapshot().tabs.find(t => t.id === 'new-1').workspaceId, '')
+      c.open('api')
+      await c.create()
+      assert.deepEqual(h.createCalls[1], { workspaceId: 'site' })
+      c.dispose()
+    })
+  }
+
+  test(version + ' keeps both IDs in click order when the second click finishes first', async () => {
+    const h = projectWindow(modern)
+    const c = mount(h)
+    const gates = []
+    const create = h.ctx.sessions.create
+    h.ctx.sessions.create = async options => {
+      const gate = Promise.withResolvers()
+      gates.push(gate)
+      await gate.promise
+      return create(options)
+    }
+    c.open('chart')
+    c.toggleGroup('board')
+    const first = c.create()
+    const second = c.create()
+    assert.equal(gates.length, 2)
+    assert.equal(c.getSnapshot().activeId, 'chart')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['board'])
+    gates[1].resolve()
+    await second
+    assert.equal(c.getSnapshot().activeId, 'new-1')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, [])
+    gates[0].resolve()
+    await first
+    assert.deepEqual(ids(c), ['chart', 'new-2', 'new-1'])
+    assert.equal(c.getSnapshot().activeId, 'new-1')
+    assert.deepEqual(h.createCalls, [{ workspaceId: 'board' }, { workspaceId: 'board' }])
+    c.dispose()
+    const reloaded = mount(h)
+    assert.deepEqual(ids(reloaded), ['chart', 'new-2', 'new-1'])
+    assert.equal(reloaded.getSnapshot().activeId, 'new-1')
+    reloaded.dispose()
+  })
+
+  test(version + ' keeps an interrupted creation in the background and respects a collapsed target', async () => {
+    const h = projectWindow(modern)
+    const c = mount(h)
+    c.open('chart')
+    c.toggleGroup('board')
+    const pending = c.create()
+    h.open('home')
+    await pending
+    assert.equal(c.getSnapshot().activeId, 'home')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['board'])
+    assert.deepEqual(ids(c), ['home', 'chart', 'new-1'])
+    c.dispose()
+  })
+
+  test(version + ' groups a created session by actual registry membership when its requested workspace disappeared', async () => {
+    const h = projectWindow(modern)
+    const c = mount(h)
+    c.open('chart')
+    const pending = c.create()
+    const state = h.wsList.getSnapshot()
+    h.wsList.set({ ...state, items: [workspace('site', ['api', 'home', 'new-1'])] })
+    await pending
     assert.deepEqual(h.createCalls, [{ workspaceId: 'board' }])
-    assert.deepEqual(ids(c), ['new-1'])
-    c.close('new-1')
-    c.setScope('site')
-    assert.deepEqual(ids(c), ['api', 'home'])
-    assert.ok(ids(c).includes(c.getSnapshot().activeId))
-    c.setScope(null)
-    assert.deepEqual(ids(c), ['api', 'home'])
-    assert.ok(h.list.getSnapshot().byId.chart, 'closing a tab must preserve its host session')
+    assert.equal(c.getSnapshot().activeId, 'new-1')
+    assert.equal(c.getSnapshot().tabs.find(t => t.id === 'new-1').workspaceId, 'site')
     c.dispose()
   })
 }
 
-test('reordering visible tabs preserves hidden slots, and closing the active tab chooses a visible neighbor', () => {
+test('reordering a group survives refresh and closing the active tab chooses its neighbor', () => {
   const h = projectWindow(true)
   let c = mount(h)
   for (const id of ['api', 'chart', 'home', 'metrics', 'api']) c.open(id)
-  c.setScope('site')
   c.move('home', 0)
-  assert.deepEqual(ids(c), ['home', 'api'])
+  assert.deepEqual(ids(c), ['home', 'api', 'chart', 'metrics'])
   assert.equal(c.getSnapshot().activeId, 'api')
   c.dispose()
   c = mount(h)
-  assert.equal(c.getSnapshot().scope, 'site')
-  assert.deepEqual(ids(c), ['home', 'api'])
-  c.setScope(null)
-  assert.deepEqual(ids(c), ['home', 'chart', 'api', 'metrics'])
-  c.setScope('site')
+  assert.deepEqual(ids(c), ['home', 'api', 'chart', 'metrics'])
   c.close('api')
   assert.equal(c.getSnapshot().activeId, 'home')
-  c.setScope(null)
   assert.deepEqual(ids(c), ['home', 'chart', 'metrics'])
   c.dispose()
 })
 
-test('changing scope during create keeps the original destination and does not interrupt the new view', async () => {
+test('a fork opens beside its background source while workspace membership catches up, including after refresh', async () => {
   const h = projectWindow(true)
-  const c = mount(h)
-  c.open('api')
-  c.open('chart')
-  c.setScope('board')
-  const gate = Promise.withResolvers()
-  const create = h.ctx.sessions.create
-  h.ctx.sessions.create = async options => { await gate.promise; return create(options) }
+  let c = mount(h)
+  for (const id of ['api', 'home', 'chart']) c.open(id)
+  h.row('fork', { id: 'fork', retainedBy: {} })
 
-  const pending = c.create()
-  assert.equal(c.getSnapshot().creating, true)
-  c.setScope('site')
-  gate.resolve()
-  await pending
-  assert.deepEqual(h.createCalls, [{ workspaceId: 'board' }])
-  assert.equal(c.getSnapshot().creating, false)
-  assert.equal(c.getSnapshot().scope, 'site')
-  assert.equal(c.getSnapshot().activeId, 'api')
-  assert.deepEqual(ids(c), ['api'])
-  c.setScope('board')
-  assert.deepEqual(ids(c), ['chart', 'new-1'])
+  c.open('fork', 'api')
+  const expected = ['api', 'fork', 'home', 'chart']
+  assert.deepEqual(ids(c), expected)
+  assert.equal(c.getSnapshot().activeId, 'fork')
+  assert.equal(c.getSnapshot().tabs[1].workspaceId, 'site')
+  c.dispose()
+  c = mount(h)
+  assert.deepEqual(ids(c), expected)
+  assert.equal(c.getSnapshot().tabs[1].workspaceId, 'site')
+
+  const state = h.wsList.getSnapshot()
+  h.wsList.set({ ...state, items: state.items.map(w => w.workspaceId === 'site'
+    ? { ...w, sessionIds: [...w.sessionIds, 'fork'] } : w) })
+  await flush()
+  assert.deepEqual(ids(c), expected)
+  assert.equal(c.getSnapshot().activeId, 'fork')
   c.dispose()
 })
 
-test('workspace names follow the host title, fall back to the path name, and update without changing the scope ID', async () => {
+test('a fork whose source tab closed before it finished still opens without restoring the source', () => {
+  const h = host(true, ['a', 'b', 'fork'])
+  const c = mount(h)
+  c.open('a')
+  c.open('b')
+  c.close('a')
+  c.open('fork', 'a')
+  assert.deepEqual(ids(c), ['b', 'fork'])
+  assert.equal(c.getSnapshot().activeId, 'fork')
+  c.dispose()
+})
+
+test('workspace names follow the host title and fall back to the path name', async () => {
   const h = projectWindow(true)
   const c = mount(h)
   c.open('api')
   c.open('chart')
-  c.setScope('site')
+  c.open('api')
   const before = h.wsList.getSnapshot()
   h.wsList.set({ ...before, items: before.items.map(w => ({ ...w, title: w.workspaceId === 'site' ? '网站二期' : '' })) })
   await flush()
   const view = c.getSnapshot()
-  assert.equal(view.scope, 'site')
-  assert.equal(view.createWorkspaceName, '网站二期')
   assert.deepEqual(view.workspaces.find(w => w.id === 'site'), { id: 'site', name: '网站二期', path: '/projects/website' })
   assert.equal(view.workspaces.find(w => w.id === 'board').name, 'dashboard')
   assert.equal(view.tabs[0].title, '接口联调')
@@ -512,51 +820,50 @@ test('a cwd or ordinary fork cannot claim workspace membership; a subagent inher
   const c = mount(h)
   for (const id of ['parent', 'loose', 'fork', 'child']) c.open(id)
   assert.deepEqual(c.getSnapshot().tabs.map(t => [t.id, t.workspaceId]), [
-    ['parent', 'known'], ['loose', ''], ['fork', ''], ['child', 'known'],
+    ['parent', 'known'], ['child', 'known'], ['loose', ''], ['fork', ''],
   ])
-  c.setScope('')
   c.open('loose')
-  await c.create()
-  assert.deepEqual(h.createCalls, [{ cwd: '/known' }])
   assert.equal(c.getSnapshot().tabs.at(-1).workspaceId, '')
   c.dispose()
 })
 
 for (const firstFeed of ['sessions', 'workspaces']) {
-  test('a saved scope survives cold startup when ' + firstFeed + ' load first', async () => {
+  test('a filtered empty panel restores remaining tabs after ' + firstFeed + ' load first', async () => {
     const h = projectWindow(false)
-    let c = mount(h)
-    c.open('api')
-    c.open('chart')
-    c.setScope('board')
-    c.dispose()
-    h.open('api') // The host may select a different session before plugins restore.
-    const sessionsReady = h.list.getSnapshot()
-    const workspacesReady = h.wsList.getSnapshot()
+    const key = 'dsh-tab-plugin.window.v1'
+    h.data.set(key, JSON.stringify({
+      ids: ['api', 'archived', 'home', 'loose'], empty: true, scope: '', recent: ['archived', 'home'],
+      collapsedWorkspaceIds: ['site'],
+    }))
+    h.open('chart') // Behind the old empty panel, the host can still retain a closed conversation.
+    const sessions = h.list.getSnapshot()
+    const workspaces = h.wsList.getSnapshot()
     h.list.set({ phase: 'pending', current: undefined, byId: {} })
     h.wsList.set({ phase: 'pending', items: [], archivedSessionIds: [] })
-
+    let c = mount(h)
+    if (firstFeed === 'sessions') h.list.set(sessions)
+    else h.wsList.set(workspaces)
+    await flush()
+    // A second refresh before both feeds resolve must still be able to complete the migration.
+    c.dispose()
     c = mount(h)
-    if (firstFeed === 'sessions') h.list.set(sessionsReady)
-    else h.wsList.set(workspacesReady)
+    if (firstFeed === 'sessions') h.wsList.set(workspaces)
+    else h.list.set(sessions)
     await flush()
-    assert.equal(c.getSnapshot().scope, 'board')
-    if (firstFeed === 'sessions') h.wsList.set(workspacesReady)
-    else h.list.set(sessionsReady)
-    await flush()
-    assert.equal(c.getSnapshot().scope, 'board')
-    assert.deepEqual(ids(c), ['chart'])
-    assert.equal(c.getSnapshot().activeId, 'chart')
+    assert.deepEqual(ids(c), ['api', 'home', 'loose'])
+    assert.equal(c.getSnapshot().activeId, 'home')
+    assert.deepEqual(c.getSnapshot().collapsedWorkspaceIds, ['site'])
+    assert.equal(Object.hasOwn(JSON.parse(h.data.get(key)), 'scope'), false)
+    assert.equal(JSON.parse(h.data.get(key)).empty, false)
     c.dispose()
   })
 }
 
-test('a newly created scoped tab stays visible until the host workspace registry catches up', async () => {
+test('a newly created tab stays in its workspace group until the host workspace registry catches up', async () => {
   const h = projectWindow(true)
   let c = mount(h)
   c.open('api')
   c.open('chart')
-  c.setScope('board')
   h.ctx.sessions.create = async options => {
     assert.deepEqual(options, { workspaceId: 'board' })
     h.row('new-tab', { id: 'new-tab', blank: true, retainedBy: {}, updatedAt: 1 })
@@ -565,16 +872,15 @@ test('a newly created scoped tab stays visible until the host workspace registry
   await c.create()
   c.dispose()
   c = mount(h)
-  assert.equal(c.getSnapshot().scope, 'board')
   assert.equal(c.getSnapshot().activeId, 'new-tab')
-  assert.deepEqual(ids(c), ['chart', 'new-tab'])
+  assert.deepEqual(ids(c), ['api', 'chart', 'new-tab'])
   const state = h.wsList.getSnapshot()
   h.wsList.set({ ...state, items: state.items.map(w => w.workspaceId === 'board'
     ? { ...w, sessionIds: [...w.sessionIds, 'new-tab'] }
     : w) })
   await flush()
   assert.equal(c.getSnapshot().tabs.at(-1).workspaceId, 'board')
-  assert.deepEqual(ids(c), ['chart', 'new-tab'])
+  assert.deepEqual(ids(c), ['api', 'chart', 'new-tab'])
   c.dispose()
 })
 

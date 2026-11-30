@@ -29,10 +29,3 @@
   line-height: 1.5;
   margin: 6px 0 0;
 }
-
-.actions {
-  display: grid;
-  justify-items: center;
-  gap: 6px;
-  margin-top: 14px;
-}

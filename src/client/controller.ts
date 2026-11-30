@@ -8,6 +8,14 @@ export interface SessionTab {
   readonly title: string
   readonly running: boolean
   readonly workspaceId: string
+  /** An unread completion or a session the user marked unread. */
+  readonly unread?: 'done' | 'failed'
+}
+
+/** The subset of the 0.2 `uiSession.sessionStatus` table read here. */
+export interface SessionStatusSource {
+  getSnapshot(): ReadonlyMap<string, { readonly completionUnread: boolean, readonly completionFailed?: boolean }>
+  subscribe(notify: () => void): () => void
 }
 
 export interface TabWorkspace {
@@ -19,22 +27,26 @@ export interface TabWorkspace {
 export interface TabSnapshot {
   readonly tabs: readonly SessionTab[]
   readonly activeId: string | null
-  readonly creating: boolean
-  readonly scope: string | null
   readonly workspaces: readonly TabWorkspace[]
-  readonly hasUngrouped: boolean
-  readonly createWorkspaceName: string | null
+  /** Each open group's place among the groups of the strip, left to right. */
+  readonly workspaceColorSlots: ReadonlyMap<string, number>
+  readonly collapsedWorkspaceIds: readonly string[]
 }
 
 export interface TabController {
   subscribe(notify: () => void): () => void
   getSnapshot(): TabSnapshot
   observePanel(id: string | null): void
-  open(id: string): void
+  /** A newly forked session opens immediately after its source tab, if still open. */
+  open(id: string, forkedFrom?: string): void
   close(id: string): void
+  /** Close every tab after `id` in strip order, or only those in its own group. */
+  closeToRight(id: string, sameGroup: boolean): void
   move(id: string, toIndex: number): void
-  setScope(scope: string | null): void
+  toggleGroup(workspaceId: string): void
   create(): Promise<void>
+  /** Follow the host's shared read state instead of the window's own record. */
+  followStatus(source: SessionStatusSource): () => void
   dispose(): void
 }
 
@@ -46,13 +58,13 @@ interface Observable<T> {
 interface SessionRow {
   id: string
   title?: string
+  updatedAt: number
   displayTitle?: string
   blank?: boolean
   running?: boolean
-  cwd?: string
+  completed?: boolean
   parentId?: string
   origin?: string
-  updatedAt: number
   retainedBy?: { mainView?: number }
 }
 
@@ -70,20 +82,26 @@ interface Workspace {
   sessionIds: readonly string[]
 }
 
+interface WorkspaceList {
+  items: readonly Workspace[]
+  archivedSessionIds: readonly string[]
+  phase?: string
+}
+
 // DSH 0.1 exposes the selected id and clear(). In 0.2 the workspace owns
 // the main view reference. Both generations navigate via uiWorkspace.openSession.
 interface Host {
   sessions: {
     list: Observable<SessionList>
     clear?(): void
-    create(options: { workspaceId?: string; cwd?: string }): Promise<string>
+    create(options: { workspaceId?: string }): Promise<string>
     retain?(id: string, options: { source: string }): {
       ready: Promise<unknown>
       release(): void
     }
   }
   workspaces: {
-    list: Observable<{ items: readonly Workspace[]; archivedSessionIds: readonly string[]; phase?: string }>
+    list: Observable<WorkspaceList>
   }
   uiWorkspace: {
     openSession(id: string): void
@@ -98,9 +116,11 @@ interface Host {
 interface SavedWindow {
   ids: string[]
   empty: boolean
-  scope: string | null
+  restoreSelection: boolean
   recent: string[]
+  collapsedWorkspaceIds: string[]
   pendingOwners: Map<string, string>
+  unread: Set<string>
 }
 
 function readWindow(): SavedWindow {
@@ -109,9 +129,12 @@ function readWindow(): SavedWindow {
     const value: unknown = JSON.parse(saved ?? 'null')
     if (value && typeof value === 'object' && 'ids' in value && Array.isArray(value.ids)) {
       const ids = [...new Set(value.ids.filter((id): id is string => typeof id === 'string' && id !== ''))]
-      const scope = 'scope' in value && typeof value.scope === 'string' ? value.scope : null
+      // A previous workspace filter could leave the panel empty while other tabs remained open.
+      const restoreSelection = ids.length > 0 && 'scope' in value && typeof value.scope === 'string'
       const recent = 'recent' in value && Array.isArray(value.recent)
         ? [...new Set(value.recent.filter((id): id is string => ids.includes(id)))] : []
+      const collapsedWorkspaceIds = 'collapsedWorkspaceIds' in value && Array.isArray(value.collapsedWorkspaceIds)
+        ? [...new Set(value.collapsedWorkspaceIds.filter((id): id is string => typeof id === 'string' && id !== ''))] : []
       const pendingOwners = new Map<string, string>()
       if ('pendingOwners' in value && Array.isArray(value.pendingOwners)) {
         for (const entry of value.pendingOwners) {
@@ -120,10 +143,12 @@ function readWindow(): SavedWindow {
           }
         }
       }
-      return { ids, empty: 'empty' in value && value.empty === true, scope, recent, pendingOwners }
+      const unread = new Set('unread' in value && Array.isArray(value.unread)
+        ? value.unread.filter((id): id is string => ids.includes(id)) : [])
+      return { ids, empty: 'empty' in value && value.empty === true, restoreSelection, recent, collapsedWorkspaceIds, pendingOwners, unread }
     }
   } catch { /* Window storage may be unavailable. */ }
-  return { ids: [], empty: false, scope: null, recent: [], pendingOwners: new Map() }
+  return { ids: [], empty: false, restoreSelection: false, recent: [], collapsedWorkspaceIds: [], pendingOwners: new Map(), unread: new Set() }
 }
 
 function currentSession(list: SessionList, previous: string | null): string | null {
@@ -133,58 +158,73 @@ function currentSession(list: SessionList, previous: string | null): string | nu
   return Object.values(list.byId).find(row => row.retainedBy?.mainView)?.id ?? null
 }
 
-function recentWorkspace(items: readonly Workspace[], list: SessionList): Workspace | undefined {
-  let latest: Workspace | undefined
-  let latestTime = -Infinity
-  for (const item of items) {
-    let time = -Infinity
+// Both supported DSH versions prefer direct membership of the main session.
+// Their activity fallback is available only once both host catalogs are ready.
+function defaultWorkspace(current: string | null, list: SessionList, work: WorkspaceList): string | undefined {
+  const currentWorkspace = current && work.items.find(item => item.sessionIds.includes(current))
+  if (currentWorkspace) return currentWorkspace.workspaceId
+  if (list.phase !== 'ready' || work.phase !== 'ready') return undefined
+  let selected: string | undefined
+  let selectedTime = -Infinity
+  for (const item of work.items) {
+    let latest = -Infinity
     for (const id of item.sessionIds) {
       const row = list.byId[id]
-      if (row) time = Math.max(time, row.updatedAt)
+      if (row) latest = Math.max(latest, row.updatedAt)
     }
-    if (time === -Infinity) time = Date.parse(item.createdAt)
-    if (!latest || time > latestTime) {
-      latest = item
-      latestTime = time
+    if (latest === -Infinity) latest = Date.parse(item.createdAt)
+    if (selected === undefined || latest > selectedTime) {
+      selected = item.workspaceId
+      selectedTime = latest
     }
   }
-  return latest
+  return selected
 }
 
 export function createTabController(ctx: Context): TabController {
   const { sessions, workspaces, uiWorkspace, layout } = ctx as unknown as Host
   const saved = readWindow()
-  let { ids, empty, scope, recent } = saved
+  let { ids, empty, restoreSelection, recent, collapsedWorkspaceIds } = saved
+  let workspaceColorSlots: ReadonlyMap<string, number> = new Map()
   const { pendingOwners } = saved
-  let restoring = scope !== null
-  let restoreEmpty = empty
+  // Hosts without a shared read state: tabs whose run ended while another tab was selected.
+  const finishedUnseen = saved.unread
+  let statusSource: SessionStatusSource | undefined
   let hostActive: string | null = null
+  // A refresh can report the same selected tab again after its workspace loads.
+  let previousGroupSelection = empty ? null : recent[0] ?? null
   let observedPanel: string | null | undefined = empty ? EMPTY_PANEL_ID : undefined
-  let lastOwner: string | undefined
-  let lastLooseCwd: string | undefined
+  let revealWorkspaceFor: string | undefined
   let disposed = false
   let queued = false
-  let request: Promise<void> | null = null
+  // Place each returned ID in click order even when overlapping host calls finish out of order.
+  let nextCreation = 0
+  let pendingCreations = 0
+  const creationOrder = new Map<string, number>()
   let stored: string | undefined
   const listeners = new Set<() => void>()
   const references = new Map<string, { release(): void }>()
   let sourceItems: readonly Workspace[] | undefined
   const owners = new Map<string, string>()
+  const groupOrder = new Map<string, number>()
   let choices: TabWorkspace[] = []
   let snapshot: TabSnapshot = {
-    tabs: [], activeId: null, creating: false, scope, workspaces: choices,
-    hasUngrouped: false, createWorkspaceName: null,
+    tabs: [], activeId: null, workspaces: choices, workspaceColorSlots, collapsedWorkspaceIds,
   }
 
   function indexWorkspaces(items: readonly Workspace[]): void {
     if (items === sourceItems) return
     sourceItems = items
     owners.clear()
-    for (const workspace of items) {
+    groupOrder.clear()
+    for (const [index, workspace] of items.entries()) {
+      groupOrder.set(workspace.workspaceId, index)
       for (const id of workspace.sessionIds) {
         if (!owners.has(id)) owners.set(id, workspace.workspaceId)
       }
     }
+    // An owner awaiting its registry entry follows the known groups, before ungrouped tabs.
+    groupOrder.set('', items.length + 1)
     const next = items.map(({ workspaceId: id, title, path }) => ({
       id, name: title?.trim() || path.split(/[/\\]/).filter(Boolean).pop() || path, path,
     }))
@@ -211,12 +251,12 @@ export function createTabController(ctx: Context): TabController {
     return ''
   }
 
-  function choose(eligible: readonly string[], selected: string | null): string | null {
-    if (selected && eligible.includes(selected)) return selected
-    return recent.find(id => eligible.includes(id)) ?? eligible[0] ?? null
+  function activePanel(): string | null | undefined {
+    return layout.panelInfo ? layout.panelInfo.getSnapshot().activePanelId : observedPanel
   }
 
   function navigate(id: string | null): void {
+    restoreSelection = false
     if (id !== null) {
       uiWorkspace.openSession(id)
       observedPanel = null
@@ -229,19 +269,6 @@ export function createTabController(ctx: Context): TabController {
     }
   }
 
-  function creationLocation(list: SessionList, items: readonly Workspace[], selected: string | null) {
-    const owner = scope ?? (selected ? ownerOf(selected, list) : lastOwner)
-    if (owner) return { workspaceId: owner }
-    if (owner === '') {
-      const recentLoose = recent.find(id => ownerOf(id, list) === '' && list.byId[id]?.cwd)
-      const cwd = (selected && ownerOf(selected, list) === '' ? list.byId[selected]?.cwd : undefined)
-        ?? (recentLoose ? list.byId[recentLoose]?.cwd : undefined) ?? lastLooseCwd
-      return cwd ? { cwd } : {}
-    }
-    const workspace = recentWorkspace(items, list)
-    return workspace ? { workspaceId: workspace.workspaceId } : {}
-  }
-
   function sync(): void {
     if (disposed) return
     const list = sessions.list.getSnapshot()
@@ -249,9 +276,9 @@ export function createTabController(ctx: Context): TabController {
     const workspaceReady = work.phase === undefined || work.phase === 'ready'
     const ready = list.phase === 'ready' && workspaceReady
     indexWorkspaces(work.items)
-    const removedScope = Boolean(scope && workspaceReady && !choices.some(item => item.id === scope))
-    if (removedScope) scope = null
-    if (lastOwner && workspaceReady && !choices.some(item => item.id === lastOwner)) lastOwner = undefined
+    if (workspaceReady && collapsedWorkspaceIds.some(id => !groupOrder.has(id))) {
+      collapsedWorkspaceIds = collapsedWorkspaceIds.filter(id => groupOrder.has(id))
+    }
 
     const archived = new Set(work.archivedSessionIds)
     if (list.phase === 'ready') ids = ids.filter(id => list.byId[id] && !archived.has(id))
@@ -264,36 +291,43 @@ export function createTabController(ctx: Context): TabController {
     }
     const current = currentSession(list, hostActive)
     hostActive = current
-    const panel = layout.panelInfo ? layout.panelInfo.getSnapshot().activePanelId : observedPanel
-    if (empty && current && panel === null) empty = false
+    const panel = activePanel()
+    if (empty && current && panel === null && !restoreSelection) empty = false
     const selected = !empty && current && list.byId[current] && !archived.has(current) ? current : null
 
-    const lostSelection = scope !== null && !empty && !selected && snapshot.activeId && !openIds.has(snapshot.activeId)
-    if (ready && (restoring || removedScope || lostSelection)) {
-      const keepEmpty = restoring && restoreEmpty && empty && !removedScope
-      restoring = false
-      if (!keepEmpty) {
-        const eligible = scope === null ? ids : ids.filter(id => ownerOf(id, list) === scope)
-        const next = selected && (scope === null || ownerOf(selected, list) === scope)
-          ? selected : choose(eligible, null)
-        if (next !== selected || (!next && !empty)) {
-          navigate(next)
-          sync()
-          return
-        }
+    if (restoreSelection && ready) {
+      restoreSelection = false
+      const next = selected ?? recent[0] ?? ids[0] ?? null
+      previousGroupSelection = next
+      if (next === null || next !== selected) {
+        navigate(next)
+        sync()
+        return
       }
     }
 
-    if (selected && !restoring) {
+    if (selected && !restoreSelection) {
       const owner = ownerOf(selected, list)
-      if (scope !== null && workspaceReady) scope = owner
+      if (ready) {
+        const changed = selected !== previousGroupSelection
+        const ownerArrived = revealWorkspaceFor === selected && owners.has(selected)
+        if (changed || ownerArrived) {
+          const previousOwner = ownerArrived ? snapshot.tabs.find(tab => tab.id === selected)?.workspaceId : undefined
+          if ((changed || owner !== previousOwner) && collapsedWorkspaceIds.includes(owner)) {
+            collapsedWorkspaceIds = collapsedWorkspaceIds.filter(id => id !== owner)
+          }
+        }
+        if (changed) revealWorkspaceFor = owners.has(selected) ? undefined : selected
+        else if (ownerArrived || revealWorkspaceFor !== selected) revealWorkspaceFor = undefined
+        previousGroupSelection = selected
+      }
       if (!openIds.has(selected)) {
         ids.push(selected)
         openIds.add(selected)
       }
       if (recent[0] !== selected) recent = [selected, ...recent.filter(id => id !== selected)]
-      lastOwner = owner
-      if (!owner && list.byId[selected]?.cwd) lastLooseCwd = list.byId[selected]!.cwd
+    } else if (ready && empty) {
+      previousGroupSelection = null
     }
 
     if (selected && sessions.retain && !references.has(selected)) {
@@ -308,40 +342,59 @@ export function createTabController(ctx: Context): TabController {
       }
     }
 
-    const serialized = JSON.stringify({
-      ids, empty, ...(scope !== null && { scope }), ...(recent.length && { recent }),
-      ...(pendingOwners.size && { pendingOwners: [...pendingOwners] }),
-    })
-    if (serialized !== stored) {
-      stored = serialized
-      try { sessionStorage.setItem(STORAGE_KEY, serialized) } catch { /* Keep the in-memory tabs. */ }
-    }
-
-    let hasUngrouped = false
+    const status = statusSource?.getSnapshot()
+    const wasRunning = new Set(snapshot.tabs.filter(tab => tab.running).map(tab => tab.id))
+    for (const id of finishedUnseen) if (!openIds.has(id)) finishedUnseen.delete(id)
     const tabs: SessionTab[] = []
     for (const id of ids) {
       const owner = ownerOf(id, list)
-      if (owner === '') hasUngrouped = true
-      if (scope !== null && owner !== scope) continue
       const row = list.byId[id]
       const title = row?.title?.trim() || (!row?.blank && row?.displayTitle !== id ? row?.displayTitle ?? '' : '')
-      tabs.push({ id, title, workspaceId: owner, running: row?.running === true })
+      const running = row?.running === true
+      if (status || running || id === selected) finishedUnseen.delete(id)
+      // The 0.1 catalog remembers completions even when both running updates arrive before sync.
+      else if (row && (row.completed || wasRunning.has(id))) finishedUnseen.add(id)
+      let unread: SessionTab['unread']
+      const host = status?.get(id)
+      if (!running && host?.completionUnread) unread = host.completionFailed ? 'failed' : 'done'
+      else if (finishedUnseen.has(id)) unread = 'done'
+      tabs.push({ id, title, workspaceId: owner, running, ...(unread && { unread }) })
     }
-    const activeId = selected && (scope === null || ownerOf(selected, list) === scope) ? selected : null
-    const target = creationLocation(list, work.items, activeId)
-    const createWorkspaceName = target.workspaceId ? choices.find(item => item.id === target.workspaceId)?.name ?? null : null
-    const creating = request !== null
+    tabs.sort((a, b) => (groupOrder.get(a.workspaceId) ?? choices.length) - (groupOrder.get(b.workspaceId) ?? choices.length))
+    const slots = new Map<string, number>()
+    for (const { workspaceId } of tabs) {
+      if (workspaceId && !slots.has(workspaceId)) slots.set(workspaceId, slots.size)
+    }
+    if (slots.size !== workspaceColorSlots.size || [...slots].some(([id, slot]) => workspaceColorSlots.get(id) !== slot)) {
+      workspaceColorSlots = slots
+    }
+    if (!restoreSelection) {
+      const state = {
+        ids, empty, ...(recent.length && { recent }),
+        ...(collapsedWorkspaceIds.length && { collapsedWorkspaceIds }),
+        ...(pendingOwners.size && { pendingOwners: [...pendingOwners] }),
+        ...(finishedUnseen.size && { unread: [...finishedUnseen] }),
+      }
+      const serialized = JSON.stringify(state)
+      if (serialized !== stored) {
+        try {
+          sessionStorage.setItem(STORAGE_KEY, serialized)
+          stored = serialized
+        } catch { /* Keep the in-memory tabs. */ }
+      }
+    }
+    const activeId = selected
     const sameTabs = tabs.length === snapshot.tabs.length && tabs.every((tab, index) => {
       const previous = snapshot.tabs[index]
       return previous?.id === tab.id && previous.title === tab.title && previous.running === tab.running
-        && previous.workspaceId === tab.workspaceId
+        && previous.workspaceId === tab.workspaceId && previous.unread === tab.unread
     })
-    if (sameTabs && snapshot.activeId === activeId && snapshot.creating === creating && snapshot.scope === scope
-      && snapshot.workspaces === choices && snapshot.createWorkspaceName === createWorkspaceName
-      && snapshot.hasUngrouped === hasUngrouped) return
+    if (sameTabs && snapshot.activeId === activeId
+      && snapshot.workspaces === choices
+      && snapshot.collapsedWorkspaceIds === collapsedWorkspaceIds && snapshot.workspaceColorSlots === workspaceColorSlots) return
     snapshot = {
-      tabs: sameTabs ? snapshot.tabs : tabs, activeId, creating, scope, workspaces: choices,
-      hasUngrouped, createWorkspaceName,
+      tabs: sameTabs ? snapshot.tabs : tabs, activeId, workspaces: choices,
+      collapsedWorkspaceIds, workspaceColorSlots,
     }
     for (const notify of listeners) notify()
   }
@@ -354,77 +407,115 @@ export function createTabController(ctx: Context): TabController {
 
   const stops = [sessions.list.subscribe(schedule), workspaces.list.subscribe(schedule)]
   if (layout.panelInfo) stops.push(layout.panelInfo.subscribe(schedule))
-  if (empty) navigate(null)
+  if (empty && !restoreSelection) navigate(null)
   sync()
 
-  function open(id: string): void {
+  function open(id: string, forkedFrom?: string): void {
     if (disposed) return
     navigate(id)
-    sync()
-  }
-
-  function setScope(next: string | null): void {
-    if (disposed) return
-    sync()
-    if (scope === next || (next && !choices.some(item => item.id === next))) return
-    const list = sessions.list.getSnapshot()
-    // Even if the old selection stays visible, a pending + must not steal focus.
-    layout.beginNavigation()
-    const phase = workspaces.list.getSnapshot().phase
-    if (list.phase !== 'ready' || (phase !== undefined && phase !== 'ready')) {
-      // Saved tabs can be visible before the host is able to navigate to them.
-      scope = next
-      restoring = true
-      restoreEmpty = false
-      sync()
-      return
+    if (forkedFrom && forkedFrom !== id) {
+      const others = ids.filter(other => other !== id)
+      const sourceIndex = others.indexOf(forkedFrom)
+      if (sourceIndex >= 0) {
+        others.splice(sourceIndex + 1, 0, id)
+        ids = others
+        // The fork is published before its workspace membership feed necessarily arrives.
+        const workspace = ownerOf(forkedFrom, sessions.list.getSnapshot())
+        if (workspace) pendingOwners.set(id, workspace)
+      }
     }
-    const eligible = next === null ? ids : ids.filter(id => ownerOf(id, list) === next)
-    const target = choose(eligible, snapshot.activeId)
-    if (target !== snapshot.activeId || (!target && !empty)) navigate(target)
-    scope = next
-    restoring = false
     sync()
   }
 
   function close(id: string): void {
     if (disposed) return
     sync()
-    const visible = snapshot.tabs
-    const index = visible.findIndex(tab => tab.id === id)
+    const { tabs } = snapshot
+    const index = tabs.findIndex(tab => tab.id === id)
     if (index < 0) return
-    if (id === snapshot.activeId || visible.length === 1) {
-      navigate(visible[index + 1]?.id ?? visible[index - 1]?.id ?? null)
+    if (id === snapshot.activeId || tabs.length === 1) {
+      const owner = tabs[index]!.workspaceId
+      const neighbors = [...tabs.slice(index + 1), ...tabs.slice(0, index).reverse()]
+      const neighbor = neighbors.find(tab => tab.workspaceId === owner)
+        ?? neighbors.find(tab => !collapsedWorkspaceIds.includes(tab.workspaceId))
+        ?? neighbors[0]
+      const target = neighbor?.id ?? null
+      previousGroupSelection = target
+      navigate(target)
     }
     ids = ids.filter(candidate => candidate !== id)
+    sync()
+  }
+
+  function closeToRight(id: string, sameGroup: boolean): void {
+    if (disposed) return
+    sync()
+    const { tabs, activeId } = snapshot
+    const index = tabs.findIndex(tab => tab.id === id)
+    if (index < 0) return
+    const owner = tabs[index]!.workspaceId
+    const closing = new Set(tabs.slice(index + 1)
+      .filter(tab => !sameGroup || tab.workspaceId === owner).map(tab => tab.id))
+    if (!closing.size) return
+    if (activeId !== null && closing.has(activeId)) {
+      previousGroupSelection = id
+      navigate(id)
+    }
+    ids = ids.filter(candidate => !closing.has(candidate))
     sync()
   }
 
   function move(id: string, toIndex: number): void {
     if (disposed || !Number.isInteger(toIndex)) return
     sync()
-    const visible = snapshot.tabs.map(tab => tab.id)
-    const from = visible.indexOf(id)
-    const to = Math.max(0, Math.min(visible.length - 1, toIndex))
-    if (from < 0 || from === to) return
-    const slots = new Set(visible)
-    visible.splice(from, 1)
-    visible.splice(to, 0, id)
+    const source = snapshot.tabs.find(tab => tab.id === id)
+    const target = snapshot.tabs[Math.max(0, Math.min(snapshot.tabs.length - 1, toIndex))]
+    if (!source || !target || source.id === target.id || source.workspaceId !== target.workspaceId) return
+    const group = snapshot.tabs.filter(tab => tab.workspaceId === source.workspaceId).map(tab => tab.id)
+    const slots = new Set(group)
+    const to = group.indexOf(target.id)
+    group.splice(group.indexOf(id), 1)
+    group.splice(to, 0, id)
     let index = 0
-    ids = ids.map(key => slots.has(key) ? visible[index++]! : key)
+    ids = ids.map(key => slots.has(key) ? group[index++]! : key)
     sync()
   }
 
-  async function createSession(signal: AbortSignal): Promise<void> {
-    const location = creationLocation(sessions.list.getSnapshot(), workspaces.list.getSnapshot().items, snapshot.activeId)
-    const id = await sessions.create(location)
+  function toggleGroup(workspaceId: string): void {
     if (disposed) return
-    if (!ids.includes(id)) ids.push(id)
-    // The Session command has succeeded, but Workspace membership travels on
-    // a different feed. Bridge only the confirmed destination until it arrives.
-    if (location.workspaceId) pendingOwners.set(id, location.workspaceId)
-    if (!signal.aborted) navigate(id)
     sync()
+    if (!workspaceId || !groupOrder.has(workspaceId)) return
+    if (collapsedWorkspaceIds.includes(workspaceId)) {
+      collapsedWorkspaceIds = collapsedWorkspaceIds.filter(id => id !== workspaceId)
+    } else {
+      collapsedWorkspaceIds = [...collapsedWorkspaceIds, workspaceId]
+    }
+    sync()
+  }
+
+  async function create(): Promise<void> {
+    if (disposed) return
+    const list = sessions.list.getSnapshot()
+    const target = defaultWorkspace(currentSession(list, hostActive), list, workspaces.list.getSnapshot())
+    const navigation = layout.beginNavigation()
+    const order = ++nextCreation
+    pendingCreations++
+    try {
+      const id = await sessions.create(target ? { workspaceId: target } : {})
+      if (disposed) return
+      // Explicit creation can resolve before the workspace membership feed arrives.
+      if (target) pendingOwners.set(id, target)
+      if (!ids.includes(id)) {
+        const after = ids.findIndex(other => (creationOrder.get(other) ?? -1) > order)
+        if (after < 0) ids.push(id)
+        else ids.splice(after, 0, id)
+      }
+      creationOrder.set(id, order)
+      if (!navigation.aborted) navigate(id)
+      sync()
+    } finally {
+      if (--pendingCreations === 0) creationOrder.clear()
+    }
   }
 
   return {
@@ -439,14 +530,18 @@ export function createTabController(ctx: Context): TabController {
       observedPanel = id
       schedule()
     },
-    open, close, move, setScope,
-    create() {
-      if (disposed) return Promise.resolve()
-      if (request) return request
+    open, close, closeToRight, move, toggleGroup, create,
+    followStatus(source) {
+      if (disposed) return () => {}
+      statusSource = source
+      const stop = source.subscribe(schedule)
       sync()
-      request = createSession(layout.beginNavigation()).finally(() => { request = null; sync() })
-      sync()
-      return request
+      return () => {
+        stop()
+        if (statusSource !== source) return
+        statusSource = undefined
+        schedule()
+      }
     },
     dispose() {
       if (disposed) return

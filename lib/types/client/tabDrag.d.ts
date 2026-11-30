@@ -1,6 +1,6 @@
 interface TabDragOptions {
     onStart(): void;
-    /** Commit the session's new index synchronously, before its landing position is measured. */
+    /** Commit the new index among visible tabs in this workspace before measuring the landing position. */
     onCommit(toIndex: number): void;
 }
 /** Start tracking one tab press. A tap or a touch gesture keeps its browser behavior. */

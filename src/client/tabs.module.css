@@ -9,23 +9,33 @@
 .strip {
   --tabs-page: var(--dsw-alias-bg-base, Canvas);
   --tabs-text: var(--dsw-alias-label-primary, CanvasText);
-  --tabs-frame: var(--dsw-specific-sidebar-fill, ButtonFace);
+  /* In dark mode the sidebar fill alone is nearly the page color; deepen it so the selected tab stands out. */
+  --tabs-frame: light-dark(#f9fafb, color-mix(
+    in srgb, var(--dsw-specific-sidebar-fill, Canvas), var(--dsw-alias-label-primary, CanvasText) 6%
+  ));
   --tabs-ink: var(--dsw-alias-label-secondary, CanvasText);
   --tabs-muted: var(--dsw-alias-label-tertiary, GrayText);
   --tabs-edge: var(--dsw-alias-border-l3, ButtonBorder);
-  --tabs-divider: var(--dsw-alias-border-l2, ButtonBorder);
+  --tabs-divider: color-mix(in srgb, var(--tabs-text) 24%, transparent);
   --tabs-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
   --tabs-pressed: var(--dsw-alias-interactive-bg-active, var(--tabs-hover));
+  /* A hovered tab deepens the frame under it; pressing deepens it further. */
+  --tabs-face-hover: color-mix(in srgb, var(--tabs-text) 11%, transparent);
+  --tabs-face-pressed: color-mix(in srgb, var(--tabs-text) 15%, transparent);
   --tabs-focus: var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary, Highlight));
-  --tabs-wing: 8px;
+  --tabs-group-wing: 12px;
+  --tabs-leading-clearance: max(0px, var(--dsh-frame-leading-clearance, 0px));
+  --tabs-strip-height: 42px;
+  --tabs-rail-width: 2px;
+  --tabs-gap: 1px;
   position: relative;
   isolation: isolate;
   display: flex;
   align-items: flex-end;
   box-sizing: border-box;
   min-width: 0;
-  height: 38px;
-  padding-inline: max(0px, var(--dsh-frame-leading-clearance, 0px)) 8px;
+  height: var(--tabs-strip-height);
+  padding-inline: var(--tabs-leading-clearance) 8px;
   background: var(--tabs-frame);
   color: var(--tabs-ink);
   font: inherit;
@@ -42,14 +52,27 @@
   pointer-events: none;
 }
 
+/* Continue the first rail under the desktop frame clearance while its group is visible. */
+.strip:has(> .list:not([data-overflow-start]) > .groupControls:first-child)::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-end: 0;
+  width: var(--tabs-leading-clearance);
+  height: var(--tabs-rail-width);
+  background: var(--group-rail);
+  pointer-events: none;
+}
+
 .list {
+  --tabs-list-start: 10px;
   display: flex;
   flex: 0 1 auto;
   align-items: flex-end;
   box-sizing: border-box;
   min-width: 0;
   height: 100%;
-  padding-inline: 10px var(--tabs-wing);
+  padding-inline: var(--tabs-list-start) var(--tabs-group-wing);
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
@@ -57,11 +80,19 @@
   -webkit-app-region: no-drag;
 }
 
+.list:has(> :last-child:not([data-active])) { padding-inline-end: 6px; }
 .list::-webkit-scrollbar, .list:empty { display: none; }
 .list[data-overflow-start] { --tabs-fade-left: transparent; }
 .list[data-overflow-end] { --tabs-fade-right: transparent; }
 .list:is([data-overflow-start], [data-overflow-end]) {
   mask-image: linear-gradient(to right, var(--tabs-fade-left, black), black 10px, black calc(100% - 10px), var(--tabs-fade-right, black));
+}
+
+/* Both labels are centered in the same bottom-aligned row, including on touch. */
+.groupControls, .item { height: 36px; }
+.groupControls, .strip .tab {
+  font-size: var(--dsh-content-font-size-secondary, 13px);
+  line-height: 1.4;
 }
 
 .item {
@@ -74,9 +105,10 @@
   box-sizing: border-box;
   width: var(--tabs-close-width, var(--tabs-ideal-width));
   min-width: 88px;
-  height: 32px;
   user-select: none;
 }
+
+.item + .item { margin-inline-start: var(--tabs-gap); }
 
 .item[data-active] { z-index: 1; color: var(--tabs-text); }
 
@@ -97,32 +129,52 @@
   }
 }
 
-/* Fixed-size shoulders extend beyond the tab hit area to meet the rail. */
+/* Chrome's group colors as they are: the line in the group's line color, the
+   label filled with the group color and lettered in its contrasting ink. */
+.strip, .groupControls, .item {
+  --group-rail: var(--workspace-line, var(--tabs-muted));
+}
+
 .surface {
+  --tab-wing: 8px;
+  --tab-foot-height: 10px;
+  --tab-outline: var(--tabs-edge);
+  --tab-outline-width: 1px;
   position: absolute;
-  bottom: 0;
-  left: calc(0px - var(--tabs-wing));
-  width: calc(100% + 2 * var(--tabs-wing));
-  height: 100%;
-  display: flex;
-  background: linear-gradient(to top, var(--tabs-frame) 1px, transparent 1px);
+  inset: 0 calc(0px - var(--tab-wing));
   z-index: -1;
   pointer-events: none;
 }
 
-.surface svg { display: block; flex: none; height: 100%; }
-.surface svg:last-child { transform: scaleX(-1); }
+.item:not([data-tab-workspace='']) .surface {
+  --tab-wing: var(--tabs-group-wing);
+  --tab-foot-height: 12px;
+  --tab-outline: var(--group-rail);
+  --tab-outline-width: var(--tabs-rail-width);
+}
+.surface svg { position: absolute; z-index: 1; bottom: 0; left: 0; }
+.surface svg:last-child { left: auto; right: 0; transform: scaleX(-1); }
 .surfaceCenter {
-  flex: 1;
-  border-top: 1px solid var(--tabs-edge);
+  position: absolute;
+  inset: 0 var(--tab-wing);
+  border-radius: 9px 9px 0 0;
   background: var(--tabs-page);
 }
+.surfaceCenter::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 var(--tab-foot-height);
+  border: var(--tab-outline-width) solid var(--tab-outline);
+  border-bottom: 0;
+  border-radius: inherit;
+}
 
+/* The rule fills the gap between two resting tabs. */
 .item:not([data-active]) + .item:not([data-active])::before {
   content: '';
   position: absolute;
-  inset-inline-start: 0;
-  top: 9px;
+  inset-inline-start: calc(0px - var(--tabs-gap) / 2 - 0.5px);
+  top: calc(50% - 7px);
   width: 1px;
   height: 14px;
   background: var(--tabs-divider);
@@ -144,89 +196,112 @@
   outline-offset: -2px;
 }
 
-.filter {
+.groupControls {
   position: relative;
-  display: flex;
-  flex: 0 0 auto;
-  align-self: center;
+  --group-gap: 7px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
   box-sizing: border-box;
-  min-width: 0;
-  max-width: min(172px, 36%);
-  padding-inline-end: 11px;
-  margin-inline: 8px;
-  -webkit-app-region: no-drag;
+  margin-inline: calc(var(--tabs-group-wing) + 12px) var(--group-gap);
+  color: var(--workspace-ink, var(--tabs-page));
+  font-weight: 500;
+  user-select: none;
 }
 
-.filter::after {
+.groupControls:first-child { margin-inline-start: 0; }
+.strip .groupHeader {
+  --group-face-inset: 2px;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-auto-flow: column;
+  align-content: center;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  max-inline-size: 96px;
+  min-block-size: 28px;
+  padding: var(--group-face-inset) 7px;
+  border-radius: 6px;
+}
+.groupHeader::before {
   content: '';
   position: absolute;
-  inset-inline-end: 0;
-  inset-block-start: 50%;
-  transform: translateY(-50%);
-  width: 1px;
-  height: 16px;
-  background: var(--tabs-edge);
+  z-index: -1;
+  inset: var(--group-face-inset) 0;
+  border-radius: 6px;
+  background: var(--workspace-color, var(--tabs-muted));
   pointer-events: none;
 }
-
-.filter > span { max-width: 100%; }
-.filter + .list { padding-inline-start: var(--tabs-wing); }
-.filter + .list:empty + .add { margin-inline-start: 6px; }
-
-.strip .filterButton {
-  --filter-accent: var(--dsw-alias-state-business-primary, Highlight);
-  --filter-fill: var(--tabs-hover);
-  --filter-hover: var(--tabs-pressed);
-  --filter-pressed: var(--dsw-alias-interactive-bg-hover-accent, var(--tabs-pressed));
-  display: flex;
-  box-sizing: border-box;
-  align-items: center;
-  gap: 5px;
+.groupName {
   min-width: 0;
-  max-width: 100%;
-  height: 26px;
-  padding-inline: 9px 7px;
-  border: 1px solid var(--tabs-divider);
-  border-radius: 999px;
-  background: var(--filter-fill);
-  font-size: var(--dsh-content-font-size-secondary, 13px);
-  line-height: 1.4;
-  color: var(--tabs-text);
-}
-
-.strip .filterButton[data-filtered] {
-  --filter-fill: color-mix(in srgb, var(--filter-accent) 9%, var(--tabs-frame));
-  --filter-hover: color-mix(in srgb, var(--filter-accent) 15%, var(--tabs-frame));
-  --filter-pressed: color-mix(in srgb, var(--filter-accent) 20%, var(--tabs-frame));
-  border-color: color-mix(in srgb, var(--filter-accent) 26%, var(--tabs-divider));
-}
-
-.filterButton[data-filtered] .filterIcon { color: var(--filter-accent); }
-.strip .filterButton[aria-expanded='true'] { background: var(--filter-hover); }
-.strip .filterButton:focus-visible { outline-offset: 1px; }
-.filterButton .filterIcon, .filterButton .chevron {
-  display: block;
-  flex: none;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-.filterIcon { width: 14px; height: 14px; color: var(--tabs-ink); }
-.chevron { width: 11px; height: 11px; color: var(--tabs-ink); }
-.filterName, .qualifier {
-  min-width: 0;
+  max-inline-size: 8em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.qualifier {
-  max-width: 48%;
-  margin-inline-start: 5px;
-  color: var(--tabs-ink);
+.groupCount {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 16px;
+  min-block-size: 16px;
+  padding-inline: 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--workspace-color, var(--tabs-muted)) 18%, var(--tabs-page));
+  color: var(--tabs-text);
   font-size: .85em;
-  font-weight: 400;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keep the rail at the strip edge regardless of the label's line height. */
+.groupControls::after, .item:not([data-tab-workspace='']):not([data-active]) .tab::after {
+  content: '';
+  position: absolute;
+  height: var(--tabs-rail-width);
+  background: var(--group-rail);
+  pointer-events: none;
+}
+.groupControls::after {
+  inset-inline: -4px 2px;
+  inset-block-end: 0;
+  border-radius: var(--tabs-rail-width);
+}
+.groupControls:first-child::after {
+  inset-inline-start: calc(0px - var(--tabs-list-start));
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+.groupControls:has(+ .item:not([data-tab-workspace='']))::after {
+  inset-inline-end: calc(0px - var(--group-gap));
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+.item:not([data-tab-workspace='']):not([data-active]) .tab::after {
+  inset-inline: 0;
+  inset-block-end: 0;
+}
+/* Bridge the gap to the previous tab of the group, so the line stays unbroken. */
+.item:not([data-tab-workspace='']) + .item:not([data-tab-workspace='']):not([data-active]) .tab::after {
+  inset-inline-start: calc(0px - var(--tabs-gap));
+}
+.item:not(:has(+ .item:not([data-tab-workspace='']))) .tab::after {
+  border-start-end-radius: var(--tabs-rail-width);
+  border-end-end-radius: var(--tabs-rail-width);
+}
+/* Match the active tab's wing at a workspace boundary, leaving 8px between colors. */
+.item:not([data-active]):has(+ .groupControls) .tab::after {
+  inset-inline-end: calc(0px - var(--tabs-group-wing));
+}
+.groupControls:has(+ .groupControls)::after {
+  inset-inline-end: calc(0px - var(--group-gap) - var(--tabs-group-wing));
+}
+.groupControls:has(+ .item[data-tab-workspace='']),
+.item:not([data-tab-workspace='']):has(+ .item[data-tab-workspace='']) {
+  margin-inline-end: var(--tabs-group-wing);
 }
 
 .strip .tab {
@@ -239,9 +314,7 @@
   padding-inline: 12px 31px;
   border-radius: 8px;
   text-align: start;
-  font-size: var(--dsh-content-font-size-secondary, 13px);
   font-weight: 400;
-  line-height: 1.4;
 }
 
 .item[data-active] .tab { font-weight: 500; }
@@ -259,11 +332,59 @@
   transform: translateY(-50%);
 }
 
-.item[data-running] .tab { padding-inline-end: 52px; }
+.item:is([data-running], [data-unread]) .tab { padding-inline-end: 52px; }
+
+/* StateDot is position:relative, which would leave the dot in the title flow.
+   This selector wins, and the 14px slot is the spinner's box (inset matches .status). */
+.tab > .unread {
+  position: absolute;
+  top: 50%;
+  inset-inline-end: 34px;
+  transform: translate(1px, calc(1px - 50%));
+  pointer-events: none;
+  animation: unread-in 200ms var(--ds-ease-out, ease-out);
+}
+
+@keyframes unread-in {
+  from { opacity: 0; transform: translate(1px, calc(1px - 50%)) scale(0.4); }
+}
 
 .status {
   inset-inline-end: 34px;
+  width: 14px;
+  height: 14px;
+  overflow: visible;
+  color: var(--dsw-static-deepseek-450, #4d6bfe);
   pointer-events: none;
+}
+
+.status circle {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+
+.statusTrack { opacity: 0.16; }
+
+/* The arc grows and shrinks while it turns, like Chrome's loading throbber. */
+.statusArc {
+  stroke-linecap: round;
+  stroke-dasharray: 6 100;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation:
+    status-spin 1.6s linear infinite,
+    status-sweep 1.2s ease-in-out infinite;
+}
+
+@keyframes status-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes status-sweep {
+  0% { stroke-dasharray: 6 100; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 56 100; stroke-dashoffset: -16; }
+  100% { stroke-dasharray: 6 100; stroke-dashoffset: -94; }
 }
 
 .strip .close, .strip .add {
@@ -285,7 +406,7 @@
   align-self: flex-end;
   width: 28px;
   height: 28px;
-  margin-block-end: 2px;
+  margin-block-end: 4px;
   border-radius: 12px;
   color: var(--tabs-ink);
 }
@@ -304,47 +425,71 @@
 
 .add svg { width: 16px; height: 16px; }
 
-.strip .add:disabled {
-  opacity: .45;
-  cursor: progress;
-}
-
+/* Portalled to the page body, so it reads the host tokens rather than the strip's. */
 .error {
-  position: absolute;
-  inset-inline-end: 8px;
-  top: calc(100% + 4px);
-  max-width: calc(100% - 16px);
+  position: fixed;
+  z-index: 1100;
+  max-width: min(480px, calc(100vw - 16px));
   box-sizing: border-box;
   padding: 6px 10px;
-  border: 1px solid var(--tabs-edge);
+  border: 1px solid var(--dsw-alias-border-l3, ButtonBorder);
   border-radius: 8px;
   background: var(--dsw-alias-bg-layer-2, Canvas);
-  color: var(--tabs-text);
+  box-shadow: var(--dsw-shadow-lv3, 0 8px 24px rgb(0 0 0 / 10%));
+  color: var(--dsw-alias-label-primary, CanvasText);
+  pointer-events: none;
   font-size: var(--dsh-content-font-size-secondary, 13px);
   line-height: 1.4;
+}
+
+/* Matches the host tooltip bubble. It lives in body: the strip clips and contains its children. */
+.hint {
+  position: fixed;
+  z-index: 1100;
+  width: max-content;
+  max-width: min(50vw, 360px);
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: var(--dsw-alias-tooltip-bg, InfoBackground);
+  color: var(--dsw-static-neutral-bluish-00, InfoText);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: break-word;
+  pointer-events: none;
+  animation: hint-in 150ms var(--ds-ease-in-out, ease-in-out);
+}
+
+@keyframes hint-in {
+  from { opacity: 0; }
+}
+
+.menuAnchor {
+  position: fixed;
+  top: 0;
+  left: 0;
 }
 
 @media (hover: hover) and (pointer: fine) {
   /* The detached 28px hover face shares its top edge with the active tab.
      Center all desktop controls on that band, including while the pointer is away. */
-  .strip .tab { padding-block-end: 4px; }
-  .status, .strip .close { top: calc(50% - 2px); }
-  .strip .add { margin-block-end: 4px; }
-  .item:not([data-active]) + .item:not([data-active])::before { top: 7px; }
+  .groupControls, .strip .tab { padding-block-end: 4px; }
+  .status, .strip .close, .tab > .unread { top: calc(50% - 2px); }
+  .strip .add { margin-block-end: 6px; }
+  .item:not([data-active]) + .item:not([data-active])::before { top: calc(50% - 9px); }
 
   .item:not([data-active])::after {
     content: '';
     position: absolute;
     z-index: -1;
-    inset: 0 3px 4px;
-    border-radius: 10px;
-    background: var(--tabs-hover);
+    inset: 2px 4px 6px;
+    border-radius: 15px;
+    background: var(--tabs-face-hover);
     opacity: 0;
     pointer-events: none;
   }
 
   .list:not([data-reordering]) .item:not([data-active], [data-settling]):hover::after { opacity: 1; }
-  .item:has(> .tab:active)::after { background: var(--tabs-pressed); }
+  .item:has(> .tab:active)::after { background: var(--tabs-face-pressed); }
   .item:hover::before, .item:hover + .item::before { opacity: 0; }
 
   /* Keep the close target at 24px; its own hover disc is 20px. */
@@ -359,19 +504,13 @@
 
   .list:not([data-reordering]) .close:hover::before { background: var(--tabs-pressed); }
   .list:not([data-reordering]) .close:active::before { background: var(--dsw-alias-interactive-bg-hover-accent, var(--tabs-pressed)); }
-  .strip .add:hover:enabled { background: var(--tabs-hover); }
-  .strip .filterButton:hover { background: var(--filter-hover); }
-  .strip .filterButton:active { background: var(--filter-pressed); }
-  .strip .add:active:enabled { background: var(--tabs-pressed); }
-  .strip .close:hover, .strip .add:hover:enabled { color: var(--tabs-text); }
-
-  /* Base visibility on the rendered tab width, including while the sidebar resizes. */
-  @container dsh-session-tab (max-width: 103px) {
-    .item:not([data-active]) .close { visibility: hidden; }
-    .item:not([data-active]) .tab { padding-inline-end: 12px; }
-    .item:not([data-active])[data-running] .tab { padding-inline-end: 31px; }
-    .item:not([data-active]) .status { inset-inline-end: 12px; }
+  .strip .add:hover { background: var(--tabs-hover); }
+  /* A wash of the label's own ink: darker on pale colors, lighter on deep ones. */
+  .strip .groupHeader:hover::before {
+    box-shadow: inset 0 0 0 100px color-mix(in srgb, var(--workspace-ink, currentColor) 14%, transparent);
   }
+  .strip .add:active { background: var(--tabs-pressed); }
+  .strip .close:hover, .strip .add:hover { color: var(--tabs-text); }
 
   @media (prefers-reduced-motion: no-preference) {
     .item::before, .item::after { transition: opacity var(--ds-transition-duration-fast, 100ms) ease-out; }
@@ -379,26 +518,27 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .strip { height: 44px; }
-  .strip .filterButton { height: 36px; }
-  .item { height: 40px; }
+  .strip { --tabs-strip-height: 48px; }
+  .strip .groupHeader { --group-face-inset: 6px; min-block-size: 40px; }
+  .groupControls, .item { height: 44px; }
   .strip .close { width: 32px; height: 32px; inset-inline-end: 0; }
   .strip .add { height: 36px; width: 36px; }
-  .item:not([data-active]) + .item:not([data-active])::before { top: 13px; }
-  .item[data-running] .tab { padding-inline-end: 50px; }
+  .item:is([data-running], [data-unread]) .tab { padding-inline-end: 50px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .status rect { animation: none; opacity: 1; }
+  .statusArc { animation: none; stroke-dasharray: 70 100; }
+  .tab > .unread { animation: none; }
+  .hint { animation: none; }
 }
 
 @container (max-width: 520px) {
   .item { --tabs-ideal-width: 150px; min-width: 84px; }
+  .groupName { max-inline-size: 6em; }
 }
 
 @container (max-width: 360px) {
-  .filter { max-width: 41%; margin-inline: 4px; padding-inline-end: 7px; }
-  .strip .filterButton { gap: 3px; padding-inline: 6px; }
+  .groupName { max-inline-size: 4em; }
 }
 
 @media (forced-colors: active) {
@@ -409,7 +549,8 @@
     --tabs-divider: ButtonBorder;
     --tabs-focus: Highlight;
   }
-  .surface { forced-color-adjust: none; }
-  .filter::after { background: ButtonText; }
-  .strip .filterButton, .strip .filterButton[data-filtered] { border-color: ButtonText; }
+  .surface, .strip::after, .groupControls::after, .tab::after { forced-color-adjust: none; }
+  .strip, .groupControls, .item { --group-rail: ButtonText; }
+  .groupHeader::before { border: 1px solid ButtonText; }
+  .status { color: Highlight; }
 }

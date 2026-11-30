@@ -13,7 +13,7 @@ export function WorkspaceLabel({ sessionId, controller, t }: PropsLocale<'dsh-ta
   const tab = tabs.find(item => item.id === sessionId)
   if (!tab) return null
   const workspace = workspaces.find(item => item.id === tab.workspaceId)
-  const name = workspace?.name ?? t('filter.ungrouped')
+  const name = workspace?.name ?? t('workspace.ungrouped')
   return <span className={css.label} title={workspace?.path || name} data-dsh-tab-plugin="workspace-label">
     <ReferenceIcon kind="folder" size={14} />
     <span>{name}</span>

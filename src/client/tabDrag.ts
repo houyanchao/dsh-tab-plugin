@@ -1,6 +1,6 @@
 interface TabDragOptions {
   onStart(): void
-  /** Commit the session's new index synchronously, before its landing position is measured. */
+  /** Commit the new index among visible tabs in this workspace before measuring the landing position. */
   onCommit(toIndex: number): void
 }
 
@@ -11,9 +11,14 @@ export function startTabPointerDrag(
   event: PointerEvent, list: HTMLElement, item: HTMLElement, options: TabDragOptions,
 ): () => void {
   if (!event.isPrimary || event.button !== 0 || !['mouse', 'pen'].includes(event.pointerType)
-    || event.ctrlKey || item.parentElement !== list || list.children.length < 2) return () => {}
+    || event.ctrlKey || item.parentElement !== list || item.dataset.tabWorkspace === undefined) return () => {}
 
-  const nodes = Array.from(list.children) as HTMLElement[]
+  const siblings = Array.from(list.children, child => ({
+    node: child as HTMLElement,
+    workspace: (child as HTMLElement).dataset.tabWorkspace,
+  }))
+  const nodes = siblings.filter(sibling => sibling.workspace === item.dataset.tabWorkspace).map(sibling => sibling.node)
+  if (nodes.length < 2) return () => {}
   const from = nodes.indexOf(item)
   const pointer = event.pointerId
   const startX = event.clientX
@@ -32,11 +37,14 @@ export function startTabPointerDrag(
   let previousTime = 0
   let viewportWidth = 0
   let maxScroll = 0
+  let siblingWidths: number[] = []
   let slots: { left: number; width: number; landing: number }[] = []
   let destination = from
+  let overGroup = false
 
-  const sameList = () => list.isConnected && list.children.length === nodes.length
-    && nodes.every((node, index) => list.children[index] === node)
+  const sameList = () => list.isConnected && list.children.length === siblings.length
+    && siblings.every(({ node, workspace }, index) =>
+      list.children[index] === node && node.dataset.tabWorkspace === workspace)
   const overRail = (clientY: number, rail = list.getBoundingClientRect()) =>
     clientY >= rail.top - 24 && clientY <= rail.bottom + 24
 
@@ -68,14 +76,21 @@ export function startTabPointerDrag(
     }
     previousTime = time
     const source = slots[from]!
-    const left = clamp(x - rail.left + list.scrollLeft - grabFraction * source.width,
-      slots[0]!.landing, slots[slots.length - 1]!.landing)
+    const first = slots[0]!
+    const last = slots[slots.length - 1]!
+    const contentX = x - rail.left + list.scrollLeft
+    overGroup = x >= rail.left && x <= rail.right && overRail(y, rail)
+      && contentX >= first.left && contentX < last.left + last.width
+    const left = overGroup ? clamp(contentX - grabFraction * source.width, first.landing, last.landing) : source.left
     item.style.transform = `translateX(${left - source.left}px)`
 
     // Compare with the original slots, never with a moving neighbor's visual box.
     // Crossing halfway to the next landing position makes room for the dragged tab.
-    let next = 0
-    while (next + 1 < slots.length && left > (slots[next]!.landing + slots[next + 1]!.landing) / 2) next++
+    let next = from
+    if (overGroup) {
+      next = 0
+      while (next + 1 < slots.length && left > (slots[next]!.landing + slots[next + 1]!.landing) / 2) next++
+    }
     if (next === destination) return
     destination = next
     for (let i = 0; i < nodes.length; i++) {
@@ -111,6 +126,7 @@ export function startTabPointerDrag(
     const rail = list.getBoundingClientRect()
     viewportWidth = list.clientWidth
     maxScroll = Math.max(0, list.scrollWidth - viewportWidth)
+    siblingWidths = siblings.map(({ node }) => node.getBoundingClientRect().width)
     const width = item.getBoundingClientRect().width
     slots = nodes.map((node, index) => {
       const rect = node.getBoundingClientRect()
@@ -127,6 +143,7 @@ export function startTabPointerDrag(
       return false
     }
     resize.observe(list)
+    for (const { node } of siblings) resize.observe(node)
     return true
   }
 
@@ -142,7 +159,7 @@ export function startTabPointerDrag(
     const settle = animate && list.isConnected && !matchMedia('(prefers-reduced-motion: reduce)').matches
     const before = settle ? nodes.map(node => node.getBoundingClientRect().left) : []
     try {
-      if (commit && sameList()) options.onCommit(destination)
+      if (commit && overGroup && sameList()) options.onCommit(destination)
     } finally {
       delete list.dataset.reordering
       delete item.dataset.dragging
@@ -166,7 +183,11 @@ export function startTabPointerDrag(
   }
 
   const structure = new MutationObserver(() => { if (!sameList()) finish(false, false) })
-  const resize = new ResizeObserver(() => { if (list.clientWidth !== viewportWidth) finish(false, false) })
+  const resize = new ResizeObserver(() => {
+    if (list.clientWidth !== viewportWidth
+      || siblings.some(({ node }, index) => node.getBoundingClientRect().width !== siblingWidths[index])) finish(false, false)
+  })
+  for (const { node } of siblings) structure.observe(node, { attributes: true, attributeFilter: ['data-tab-workspace'] })
   for (let ancestor: Element | null = list; ancestor; ancestor = ancestor.parentElement) {
     structure.observe(ancestor, { childList: true })
   }

@@ -1,1 +1,3 @@
-export declare function TabSurface(): import("react").JSX.Element;
+export declare function TabSurface({ grouped }: {
+    grouped: boolean;
+}): import("react").JSX.Element;
