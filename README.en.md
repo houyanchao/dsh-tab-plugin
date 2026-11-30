@@ -33,36 +33,21 @@ Both theme screenshots show version 0.1.7. [Light mode](./docs/session-tabs.png)
 - **Arrange tabs** — Drag a tab horizontally within its group and its neighbors slide aside. Release to place it or press `Esc` to cancel. Hold a tab near the edge of a crowded strip to scroll further. With a tab focused, use the arrow keys to move focus, press Enter or Space to open the focused conversation, and press `Ctrl` + Left or Right to move the tab. Scroll through a crowded strip with the mouse wheel or trackpad.
 - **Close a tab** — Click **×**, middle-click the tab, or press `Delete` while the tab has focus. Closing the active tab selects a neighboring one if any remain. You can reopen a saved conversation from the sidebar. Right-click a tab to open the same session menu as the sidebar, with rename, mark read, fork, copy id, and archive. Choosing **Fork session** from a tab opens and selects the new branch immediately to the right of the source tab when creation succeeds. Pin is omitted, because a tab has no pinned position. **Close all tabs to the right** and **Close tabs to the right in this group** follow at the end. Hosts without the shared session menu show only those two items. Tabs in collapsed groups close too. If the active tab is among them, the tab you right-clicked becomes active. Closing a tab sends no stop or archive command to DSH.
 
-## 💾 Refreshing the window and restoring drafts
-
-The current window saves open tabs, their order within each group, and which groups are collapsed in session storage. Refreshing that window restores the tabs. Closing the window can clear this record, depending on your browser or desktop client.
-
-DSH manages drafts, messages, and ongoing replies. When you switch tabs, the composer shows the draft DSH has retained for that session. Your host determines whether unsent text survives a restart and whether a session where you never sent a message appears in the sidebar history.
-
 ## 📦 Installation
 
-If you already have `dsh-tab-plugin-1.1.0.tgz`, install it using either method below. To create the archive from source, use Node.js 24.11 or later and run these commands in the plugin repository root.
+### Method 1 · Install from the DSH client
 
-```bash
-npm ci
-npm run bundle
-npm pack
-```
-
-### Method 1 (desktop client)
-
-In DeepSeek Harness, open **Plugins → Add plugin**, paste the archive’s absolute path on your machine, and click **Install**. For example, if the archive is in your Downloads folder on macOS, the path might be `/Users/alex/Downloads/dsh-tab-plugin-1.1.0.tgz`. Use your own file’s path.
+In [DeepSeek Harness](https://www.deepseek.com/harness/), open **Plugins → Add plugin**, enter `dsh-tab-plugin`, and click **Install**.
 
 ![The Plugins page and Add plugin button in the DeepSeek Harness client](./docs/install-client.png)
 
-### Method 2 (Web CLI)
-
-Run these commands in the directory containing the archive.
+### Method 2 · Install from the command line
 
 ```bash
-dsh plugin --profile web add "$PWD/dsh-tab-plugin-1.1.0.tgz"
-dsh web
+dsh plugin --profile web add dsh-tab-plugin
 ```
+
+Both methods install the latest version published on npm.
 
 ## 📄 License
 
