@@ -2,6 +2,7 @@
   "name": "dsh-tab-plugin",
   "version": "1.1.0",
   "description": "像浏览器一样，每个会话一个标签，高效切换。",
+  "icon": "./docs/tab-mark-index.png",
   "keywords": [
     "deepseek",
     "deepseek-harness",
@@ -88,6 +89,7 @@
     "lib",
     "cordis.patch.yml",
     "README.en.md",
+    "docs/tab-mark-index.png",
     "docs/install-client.png",
     "docs/session-tabs.png",
     "docs/session-tabs-dark.png",
