@@ -2,11 +2,9 @@
 
 <img src="./docs/tab-mark-index.png" alt="会话标签栏 Logo" width="96" height="96">
 
-# DSH 会话标签栏
+# [DSH](https://deepseek-harness.github.io/deepseek-harness/) 标签栏插件
 
-**[DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/) 会话标签页插件**
-
-点击标签切换会话 · ＋ 新建会话 · × 关闭标签
+像浏览器一样，每个会话一个标签，高效切换。
 
 [![DSH Plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-6128FF)](https://deepseek-harness.github.io/deepseek-harness/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](./LICENSE)
