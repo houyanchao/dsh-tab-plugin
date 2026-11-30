@@ -46,22 +46,6 @@ dsh plugin --profile web add dsh-tab-plugin
 
 以上两种方式都会从 npm 安装最新发布版。
 
-### 从源码安装
-
-要使用仓库中的版本，请用 Node.js 24.11 或更高版本在仓库根目录打包。
-
-```bash
-npm ci
-npm run bundle
-npm pack
-```
-
-在客户端的「添加插件」中输入生成的 `.tgz` 文件的绝对路径，或在仓库根目录运行以下命令。
-
-```bash
-dsh plugin --profile web add "$PWD/dsh-tab-plugin-1.1.0.tgz"
-```
-
 ## 📄 许可证
 
 本项目基于 [GPL-3.0-or-later](./LICENSE) 协议开源。
