@@ -70,6 +70,8 @@ export function startTabPointerDrag(
   const sourceIndex = siblings.findIndex(sibling => sibling.node === item)
   const group = siblings.filter(isPeer)
   if (group.length < 2 && !options.workspaceAt) return () => {}
+  const preceding = siblings[group[0]!.index - 1]
+  const groupHeading = tabWorkspace !== undefined && preceding?.node.dataset.workspaceId === tabWorkspace ? preceding : undefined
   const from = group.indexOf(siblings[sourceIndex]!)
   const pointer = event.pointerId
   const startX = event.clientX
@@ -109,7 +111,7 @@ export function startTabPointerDrag(
     if (!frame && grabbing && !finished) frame = requestAnimationFrame(update)
   }
 
-  function update(time: number, scroll = true): void {
+  function update(time: number, phase: 'frame' | 'lastMove' | 'release' = 'frame'): void {
     frame = 0
     if (!sameList() || list.clientWidth !== viewportWidth) {
       finish(false)
@@ -119,7 +121,7 @@ export function startTabPointerDrag(
     const first = slots[0]!
     const last = slots[slots.length - 1]!
     // Continue scrolling even when the pointer is held still at an edge.
-    if (scroll && maxScroll && overRail(y, rail)) {
+    if (phase === 'frame' && maxScroll && overRail(y, rail)) {
       const edge = Math.min(44, rail.width / 4)
       const strength = clamp((x - (rail.right - edge)) / edge, 0, 1)
         - clamp(((rail.left + edge) - x) / edge, 0, 1)
@@ -157,12 +159,15 @@ export function startTabPointerDrag(
     workspaceTarget = nextWorkspace
     const source = slots[from]!
     const pointerInGroup = x >= rail.left && x <= rail.right
-      && contentX >= first.left && contentX < last.left + last.width
+      && contentX >= (groupHeading?.left ?? first.left) && contentX < last.left + last.width
     // Tool tabs clamp to their own region. A conversation drop outside its
     // group must resolve to another workspace or cancel.
     const overSourceGroup = railHit?.workspace === tabWorkspace || railHit?.node.dataset.workspaceId === tabWorkspace
     canSortWithinGroup = overRail(y, rail) && (tabPanel !== undefined
       || (!workspaceTarget && (pointerInGroup || (options.workspaceAt !== undefined && overSourceGroup))))
+    // Pointerup can report a new coordinate between frames. Inside the group,
+    // land in the gap the neighbors already opened and animate from the visible position.
+    if (phase === 'release' && canSortWithinGroup && destination !== from) return
     const pointerLeft = contentX - grabFraction * source.width
     let left = source.left
     if (options.workspaceAt) {
@@ -178,7 +183,15 @@ export function startTabPointerDrag(
     let next = from
     if (canSortWithinGroup) {
       next = 0
-      while (next + 1 < slots.length && left > (slots[next]!.landing + slots[next + 1]!.landing) / 2) next++
+      const margin = Math.min(8, source.width / 8)
+      while (next + 1 < slots.length) {
+        let midpoint = (slots[next]!.landing + slots[next + 1]!.landing) / 2
+        // Once a neighbor has yielded its slot, ignore small reversals at that boundary.
+        if (destination <= next && next < from) midpoint += margin
+        if (from <= next && next < destination) midpoint -= margin
+        if (left <= midpoint) break
+        next++
+      }
     }
     let targetSlot = -1
     beforeId = undefined
@@ -360,10 +373,16 @@ export function startTabPointerDrag(
     if (up.pointerId !== pointer || up.button !== 0) return
     if (grabbing) {
       if (!options.workspaceAt && !overRail(up.clientY)) return finish(false)
+      const now = performance.now()
+      if (frame) {
+        // The last pointermove may have reached another slot before its scheduled frame.
+        cancelAnimationFrame(frame)
+        update(now, 'lastMove')
+        if (finished) return
+      }
       x = up.clientX
       y = up.clientY
-      cancelAnimationFrame(frame)
-      update(performance.now(), false)
+      update(now, 'release')
     }
     finish(grabbing)
   }, capture)
