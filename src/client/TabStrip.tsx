@@ -5,6 +5,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots'
 import type { SessionTab, TabController, TabSnapshot } from './controller.ts'
 import type { TabKey } from './locales.ts'
+import { AboutButton } from './AboutDialog.tsx'
+import type { TimelineInstaller } from './timelineInstaller.ts'
+import { npmPluginUrl, type PluginUpdateStore } from './updates.ts'
 import { TabSurface } from './TabSurface.tsx'
 import { startTabPointerDrag } from './tabDrag.ts'
 import type { TabMenuAction, TabMenuBridge } from './tabMenu.ts'
@@ -74,28 +77,33 @@ function useTabMount(): HTMLDivElement | null {
 export interface TabStripProps extends Pick<PropsRuntime<'shell.overlay'>, 'usePanelInfo'> {
   controller: TabController
   menu: TabMenuBridge
+  installer: TimelineInstaller
+  updates: PluginUpdateStore
   t: Translate<TabKey>
 }
 
-export function TabStrip({ controller, menu, t, usePanelInfo }: TabStripProps) {
+export function TabStrip({ controller, menu, installer, updates, t, usePanelInfo }: TabStripProps) {
   const panelId = usePanelInfo(panel => panel.activePanelId)
   useLayoutEffect(() => { controller.observePanel(panelId) }, [controller, panelId])
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   if (!snapshot.tabs.length) return null
-  return <OpenTabStrip controller={controller} menu={menu} t={t} snapshot={snapshot} />
+  return <OpenTabStrip controller={controller} menu={menu} installer={installer} updates={updates} t={t} snapshot={snapshot} />
 }
 
-function OpenTabStrip({ controller, menu: menuBridge, t, snapshot }: Omit<TabStripProps, 'usePanelInfo'> & { snapshot: TabSnapshot }) {
+function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, snapshot }: Omit<TabStripProps, 'usePanelInfo'> & { snapshot: TabSnapshot }) {
   const mount = useTabMount()
+  const availableVersion = useSyncExternalStore(updates.subscribe, updates.getSnapshot)
+  const updateLabel = availableVersion ? t('update.details', { version: availableVersion }) : null
   const { tabs, activeId, workspaces, collapsedWorkspaceIds, workspaceColorSlots } = snapshot
   const collapsed = new Set(collapsedWorkspaceIds)
   const visibleTabs = tabs.filter(tab => tab.id === activeId || !collapsed.has(tab.workspaceId))
   const scroller = useRef<HTMLDivElement>(null)
   const createButton = useRef<HTMLButtonElement>(null)
+  const rightActions = useRef<HTMLDivElement>(null)
   const tabButtons = useRef(new Map<string, HTMLButtonElement>())
   // An empty string means the add button. Session ids are always nonempty.
   const pendingFocus = useRef<string | null>(null)
-  const widthAtClose = useRef<number | null>(null)
+  const widthAtClose = useRef<{ mount: number, actions: number } | null>(null)
   const stopDrag = useRef<(() => void) | undefined>(undefined)
   const strip = useRef<HTMLDivElement>(null)
   const errorNode = useRef<HTMLSpanElement>(null)
@@ -173,18 +181,34 @@ function OpenTabStrip({ controller, menu: menuBridge, t, snapshot }: Omit<TabStr
 
   useLayoutEffect(() => {
     const list = scroller.current
-    if (!mount || !list) return
+    const actions = rightActions.current
+    if (!mount || !list || !actions) return
+    let frame = 0
     const reveal = (): void => {
-      if (widthAtClose.current !== null && widthAtClose.current !== mount.clientWidth) releaseWidth()
-      const item = activeId ? tabButtons.current.get(activeId)?.parentElement : null
-      if (item && !list.hasAttribute('data-reordering')) revealTab(list, item)
+      const width = widthAtClose.current
+      if (width && (width.mount !== mount.clientWidth || width.actions !== actions.offsetWidth)) releaseWidth()
+      if (list.hasAttribute('data-reordering')) {
+        // Drag cleanup can run in another ResizeObserver callback for this same resize.
+        cancelAnimationFrame(frame)
+        frame = requestAnimationFrame(() => {
+          if (!list.hasAttribute('data-reordering')) reveal()
+        })
+        return
+      }
+      const focusedTab = list.querySelector<HTMLElement>('[data-tab-workspace]:has(:focus-visible)')
+      const item = focusedTab ?? (activeId ? tabButtons.current.get(activeId)?.parentElement : null)
+      if (item) revealTab(list, item)
       markOverflow(list)
     }
     reveal()
     const observer = new ResizeObserver(reveal)
     observer.observe(list)
     observer.observe(mount)
-    return () => observer.disconnect()
+    observer.observe(actions)
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
   }, [activeId, mount])
 
   useEffect(() => {
@@ -245,7 +269,7 @@ function OpenTabStrip({ controller, menu: menuBridge, t, snapshot }: Omit<TabStr
     // the strip. Flex would otherwise expand the survivors after each close.
     if (mouse && visibleTabs[index + 1]?.workspaceId === visibleTabs[index]?.workspaceId && item && mount && scroller.current) {
       scroller.current.style.setProperty('--tabs-close-width', item.getBoundingClientRect().width + 'px')
-      widthAtClose.current = mount.clientWidth
+      widthAtClose.current = { mount: mount.clientWidth, actions: rightActions.current?.offsetWidth ?? 0 }
     } else {
       releaseWidth()
     }
@@ -443,16 +467,15 @@ function OpenTabStrip({ controller, menu: menuBridge, t, snapshot }: Omit<TabStr
           onPointerDown={event => startDrag(event, tab)} onFocus={() => setFocusedId(tab.id)}
           onClick={() => open(tab.id)} onKeyDown={e => navigate(e, index)}
         >
-          <span className={css.title}>{title}</span>
-          {tab.running && (
+          {tab.running ? (
             <svg className={css.status} viewBox="0 0 16 16" aria-hidden="true" data-dsh-tab-plugin="running">
               <circle className={css.statusTrack} cx="8" cy="8" r="6" />
               <circle className={css.statusArc} cx="8" cy="8" r="6" pathLength="100" />
             </svg>
-          )}
-          {tab.unread && (
+          ) : tab.unread && (
             <StateDot className={css.unread} state={tab.unread === 'failed' ? 'error' : 'done'} size={14} />
           )}
+          <span className={css.title}>{title}</span>
         </button>
         <button
           className={css.close} type="button" title={closeLabel} aria-label={closeLabel}
@@ -508,6 +531,19 @@ function OpenTabStrip({ controller, menu: menuBridge, t, snapshot }: Omit<TabStr
       >
         <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 2.5v11M2.5 8h11" /></svg>
       </button>
+      <div ref={rightActions} className={css.rightActions}>
+        {updateLabel && <a className={css.update} data-dsh-tab-plugin="update"
+          href={npmPluginUrl} target="_blank" rel="noopener noreferrer"
+          aria-label={updateLabel} title={updateLabel}
+          onClick={event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            if (updates.openDetails()) event.preventDefault()
+          }}>
+          <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M8 12.5v-9m-3.5 3.5L8 3.5 11.5 7" /></svg>
+          <span className={css.updateText}>{t('update.available')}</span>
+        </a>}
+        <AboutButton t={t} hint={hintProps(t('about.open'))} hideHint={hideHint} installer={installer} />
+      </div>
     </div>,
     mount,
   )}

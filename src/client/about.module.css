@@ -1,0 +1,255 @@
+.dialog {
+  --about-bg: var(--dsw-alias-bg-base, Canvas);
+  --about-text: var(--dsw-alias-label-primary, CanvasText);
+  --about-muted: var(--dsw-alias-label-secondary, CanvasText);
+  --about-edge: var(--dsw-alias-border-l3, ButtonBorder);
+  --about-soft: color-mix(in srgb, var(--about-text) 4%, var(--about-bg));
+  --about-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
+  --about-focus: var(--dsw-focus-ring-color, Highlight);
+  --about-gutter: clamp(16px, 4vw, 24px);
+  --about-inset: 12px;
+  box-sizing: border-box;
+  inline-size: 480px;
+  max-inline-size: calc(100% - 24px);
+  max-block-size: calc(100% - 24px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--about-edge);
+  border-radius: 18px;
+  background: var(--about-bg);
+  box-shadow: var(--dsw-shadow-lv3, 0 20px 64px rgb(0 0 0 / 22%));
+  color: var(--about-text);
+  font: inherit;
+}
+
+.dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.dialog::backdrop { background: rgb(13 19 36 / 44%); }
+
+.header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 18px var(--about-gutter) 10px;
+}
+
+.mark { display: block; }
+
+.header h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.close {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  margin-inline-end: -5px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--about-muted);
+  cursor: pointer;
+}
+
+.dialog svg {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.close svg { inline-size: 16px; }
+
+.scrollArea {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.content { padding: 0 var(--about-gutter) 18px; }
+
+.intro, .storage p, .pluginRow p {
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.intro {
+  max-inline-size: 25em;
+  margin: 0 0 15px;
+  color: var(--about-muted);
+  font-size: 14px;
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+.storage {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 10px;
+  padding: 12px var(--about-inset);
+  border-radius: 10px;
+  background: var(--about-soft);
+}
+
+.storage > svg { inline-size: 20px; }
+
+.storage h3, .recommend h3, .pluginRow strong {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.storage p, .pluginRow p {
+  margin: 4px 0 0;
+  color: var(--about-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+
+.repository, .pluginAction {
+  color: var(--about-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.repository {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-block-size: 40px;
+  margin-block: 5px 9px;
+  padding: 6px var(--about-inset);
+  border-radius: 8px;
+}
+
+.repoIcon {
+  inline-size: 18px;
+  justify-self: center;
+  color: var(--about-muted);
+}
+
+.repositoryText {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
+
+.repositoryTitle { font-weight: 600; }
+
+.address {
+  overflow-wrap: anywhere;
+  color: var(--about-muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.arrow {
+  flex: none;
+  inline-size: 13px;
+  color: var(--about-muted);
+}
+
+.recommend {
+  container-type: inline-size;
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--about-edge);
+}
+
+.pluginList {
+  margin: 9px 0 0;
+  padding-inline: var(--about-inset);
+  border: 1px solid var(--about-edge);
+  border-radius: 12px;
+  list-style: none;
+}
+
+.pluginRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 10px;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+
+.pluginRow + .pluginRow { border-block-start: 1px solid var(--about-edge); }
+
+.pluginActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pluginAction {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-block-size: 32px;
+  padding-inline: 9px;
+  border: 1px solid var(--about-edge);
+  border-radius: 999px;
+  background: var(--dsw-static-neutral-bluish-1000, #0f1115);
+  color: #fff;
+  font-family: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pluginAction .arrow { color: currentColor; }
+
+.pluginAction:disabled {
+  border-color: transparent;
+  background: var(--about-soft);
+  color: var(--about-muted);
+  cursor: default;
+}
+
+.pluginRow .installError {
+  grid-column: 1 / -1;
+  color: var(--dsw-alias-state-warn-label, var(--about-text));
+}
+
+.installError a { color: inherit; }
+
+.close:focus-visible, .repository:focus-visible, .pluginAction:focus-visible {
+  outline: 2px solid var(--about-focus);
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .close:hover, .repository:hover { background: var(--about-hover); }
+
+  .pluginAction:not(:disabled):hover { background: var(--dsw-static-neutral-bluish-850, #2c2c2e); }
+}
+
+@container (max-width: 370px) {
+  .pluginRow { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .dialog[open] { animation: about-in 150ms ease-out; }
+  @keyframes about-in {
+    from { opacity: 0; transform: translateY(5px); }
+  }
+}

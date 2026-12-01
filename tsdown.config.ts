@@ -44,6 +44,8 @@ const lib: UserConfig = {
   fixedExtension: false,
   dts: false,
   clean: false,
+  // Read the installed package version at runtime, including locally packed previews.
+  deps: { neverBundle: ['../package.json'] },
 }
 
 const client: UserConfig = {
@@ -55,6 +57,7 @@ const client: UserConfig = {
   dts: false,
   sourcemap: false,
   clean: false,
+  loader: { '.png': 'dataurl' },
   external: [...CLIENT_EXTERNALS],
   define: {
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),

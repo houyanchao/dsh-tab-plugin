@@ -7,6 +7,8 @@ import { createTabController, EMPTY_PANEL_ID, type SessionStatusSource } from '.
 import { EmptyPanel } from './EmptyPanel.tsx'
 import { createTabMenuBridge, workspacePinLabels, type HostContextMenus } from './tabMenu.ts'
 import { TabStrip } from './TabStrip.tsx'
+import { createTimelineInstaller } from './timelineInstaller.ts'
+import { monitorPluginUpdates } from './updates.ts'
 import { WorkspaceLabel } from './WorkspaceLabel.tsx'
 import { NS, en, zh, type TabKey } from './locales.ts'
 
@@ -20,6 +22,8 @@ export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace
 
 export function apply(ctx: Context): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-tab-plugin: locale')
+  const installer = createTimelineInstaller(ctx)
+  const updates = monitorPluginUpdates(ctx)
   ctx.slots.inject('main', () => {
     // Register the panel before the controller restores a saved empty view.
     const removeEmptyPanel = ctx.slots.register({ name: 'main', key: EMPTY_PANEL_ID, locale: NS }, EmptyPanel)
@@ -69,7 +73,7 @@ export function apply(ctx: Context): void {
       locale: NS, inject: () => ({ controller }),
     }, WorkspaceLabel))
     const removeTabStrip = ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-      name: 'shell.overlay', id: 'dsh-tab-plugin', locale: NS, inject: () => ({ controller, menu }),
+      name: 'shell.overlay', id: 'dsh-tab-plugin', locale: NS, inject: () => ({ controller, menu, installer, updates }),
     }, TabStrip))
     return () => {
       removeTabStrip()
