@@ -1,9 +1,10 @@
 export const NS = 'dsh-tab-plugin'
 
 export const zh = {
-  'tabs.label': '会话标签页',
+  'tabs.label': '标签页',
   'empty.title': '没有打开的会话',
   'empty.hint': '从左侧栏打开已有会话或新建会话。',
+  'error.moveWorkspace': '无法移动空白会话，原标签已保留。',
   'workspace.ungrouped': '未分组',
   'group.collapse': '收起「{name}」',
   'group.expand': '展开「{name}」（{count} 个标签页）',
@@ -14,6 +15,9 @@ export const zh = {
   'tab.running': '进行中',
   'tab.unread': '已完成，未查看',
   'tab.failed': '运行出错，未查看',
+  'tab.refresh': '刷新会话',
+  'tab.refreshing': '正在刷新会话',
+  'toast.refreshDone': '会话已刷新',
   'tab.close': '关闭标签页',
   'tab.create': '新建会话',
   'update.available': '有新版本',
@@ -22,9 +26,9 @@ export const zh = {
   'about.title': '会话标签栏',
   'about.description': '给 DSH 加上会话标签栏，像浏览器一样，每个会话一个标签，高效切换。',
   'about.close': '关闭介绍',
-  'about.storage': '数据保存在本地',
-  'about.storageDescription': '打开的标签、顺序和分组折叠状态保存在当前窗口，刷新后可恢复。会话内容由 DSH 管理。',
-  'about.github': 'GitHub 源码',
+  'about.storage': '数据安全',
+  'about.storageDescription': '标签栏数据保存在本地。刷新当前窗口后，打开的标签、排列顺序和分组折叠状态都会自动恢复。',
+  'about.github': 'GitHub 开源',
   'about.authorPlugins': '作者的其他插件',
   'about.pluginGuide': '安装说明',
   'about.pluginActionLabel': '{name} · {action}',
@@ -40,15 +44,17 @@ export const zh = {
   'about.browserTimelineDescription': '为 ChatGPT、Gemini、DeepSeek 等网页添加对话时间轴、收藏夹和提示词库。',
   'error.create': '未能新建会话，请重试。',
   'error.open': '未能打开会话，请重试。',
+  'error.refresh': '未能刷新会话，请重试。',
   'error.close': '未能关闭标签页，请重试。',
 } as const
 
 export type TabKey = keyof typeof zh
 
 export const en: Record<TabKey, string> = {
-  'tabs.label': 'Conversation tabs',
+  'tabs.label': 'Tabs',
   'empty.title': 'No open conversations',
   'empty.hint': 'Open a conversation or start a new one from the sidebar.',
+  'error.moveWorkspace': 'Could not move the blank conversation. The original tab is still open.',
   'workspace.ungrouped': 'Ungrouped',
   'group.collapse': 'Collapse {name}',
   'group.expand': 'Expand {name} (tabs: {count})',
@@ -59,6 +65,9 @@ export const en: Record<TabKey, string> = {
   'tab.running': 'In progress',
   'tab.unread': 'Finished, not viewed',
   'tab.failed': 'Run failed, not viewed',
+  'tab.refresh': 'Refresh conversation',
+  'tab.refreshing': 'Refreshing conversation',
+  'toast.refreshDone': 'Conversation refreshed',
   'tab.close': 'Close tab',
   'tab.create': 'New conversation',
   'update.available': 'Update available',
@@ -67,8 +76,8 @@ export const en: Record<TabKey, string> = {
   'about.title': 'Conversation Tab Bar',
   'about.description': 'Add a browser-style tab bar to DSH. Give each conversation its own tab and switch between them quickly.',
   'about.close': 'Close about dialog',
-  'about.storage': 'Data is stored locally',
-  'about.storageDescription': 'Open tabs, their order, and collapsed groups are saved in this window and restored on reload. DSH manages conversation content.',
+  'about.storage': 'Data security',
+  'about.storageDescription': 'Tab bar settings are stored locally. Reloading this window restores your open tabs, their order, and which groups are collapsed.',
   'about.github': 'Source on GitHub',
   'about.authorPlugins': 'More plugins by this author',
   'about.pluginGuide': 'Install guide',
@@ -85,5 +94,6 @@ export const en: Record<TabKey, string> = {
   'about.browserTimelineDescription': 'Add a chat timeline, bookmarks, and a prompt library to ChatGPT, Gemini, DeepSeek, and other AI chat sites.',
   'error.create': 'Could not start the conversation. Try again.',
   'error.open': 'Could not open the conversation. Try again.',
+  'error.refresh': 'Could not refresh the conversation. Try again.',
   'error.close': 'Could not close the tab. Try again.',
 }

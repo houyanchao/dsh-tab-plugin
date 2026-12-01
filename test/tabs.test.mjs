@@ -92,6 +92,381 @@ function mount(h) {
 
 const flush = () => Promise.resolve()
 const ids = c => c.getSnapshot().tabs.map(t => t.id)
+
+function addDraftInputs(h, structured = false) {
+  const inputs = new Map()
+  const fileOwners = new Map()
+  function inputFor({ id }) {
+    let input = inputs.get(id)
+    if (input) return input
+    const state = store({ draft: '', phase: 'plain', queue: [], attachmentIds: [] })
+    const update = patch => state.set({ ...state.getSnapshot(), ...patch })
+    let draftSnapshot = { text: '', references: [] }
+    input = {
+      state, update,
+      setDraft(draft) {
+        if (!structured) {
+          assert.equal(typeof draft, 'string')
+          update({ draft })
+          return
+        }
+        draftSnapshot = typeof draft === 'string' ? { text: draft, references: [] } : draft
+        update({ draft: draftSnapshot.text, occurrences: draftSnapshot.references })
+      },
+      addAttachments(attachmentIds) { update({ attachmentIds: [...state.getSnapshot().attachmentIds, ...attachmentIds] }); return true },
+      removeAttachment(id) { update({ attachmentIds: state.getSnapshot().attachmentIds.filter(item => item !== id) }) },
+    }
+    if (structured) Object.defineProperty(input, 'draftSnapshot', { get: () => draftSnapshot })
+    inputs.set(id, input)
+    return input
+  }
+  h.ctx.sessions.scope = id => h.list.getSnapshot().byId[id] ? { id } : undefined
+  h.ctx.sessions.sessionOf = ({ id }) => ({ getSnapshot: () => h.list.getSnapshot().byId[id] })
+  h.ctx.conversation = {
+    input: { for: inputFor },
+    rebindDraftFiles(id, files) { for (const file of files) fileOwners.set(file, id) },
+  }
+  return { inputFor, fileOwners }
+}
+
+function addRefreshTargets(h) {
+  const calls = []
+  const targets = new Map(Object.keys(h.list.getSnapshot().byId).map(id => {
+    const state = store({ blank: false, running: false, openState: 'open' })
+    const session = {
+      getSnapshot: state.getSnapshot,
+      subscribe: state.subscribe,
+      async resync() {
+        assert.equal(this, session)
+        calls.push(id)
+      },
+    }
+    return [id, { ctx: { id }, session, state }]
+  }))
+  h.ctx.sessions.binding = id => targets.get(id)
+  return { calls, targets }
+}
+
+test('refresh deduplicates the active session without navigating or changing its draft', async () => {
+  const h = host(true, ['a', 'b'])
+  const drafts = addDraftInputs(h)
+  const { calls, targets } = addRefreshTargets(h)
+  const target = targets.get('a')
+  const resync = target.session.resync
+  let finish
+  const gate = new Promise(resolve => { finish = resolve })
+  target.session.resync = async function () {
+    await resync.call(this)
+    await gate
+  }
+  const c = mount(h)
+  c.open('b')
+  c.open('a')
+  const order = ids(c)
+  const draft = drafts.inputFor(target.ctx)
+  draft.update({ draft: 'Unsent text', attachmentIds: ['draft-file'] })
+
+  assert.equal(c.canRefresh('a'), true)
+  assert.equal(c.canRefresh('b'), false)
+  const first = c.refresh('a')
+  assert.equal(c.refresh('a'), first)
+  await flush()
+  assert.deepEqual(calls, ['a'])
+  assert.equal(c.getSnapshot().activeId, 'a')
+  assert.equal(c.canRefresh('a'), false)
+
+  c.open('b')
+  assert.equal(c.refresh('a'), first)
+  finish()
+  await first
+  assert.equal(c.getSnapshot().activeId, 'b')
+  assert.deepEqual(ids(c), order)
+  assert.deepEqual(calls, ['a'])
+  assert.equal(draft.state.getSnapshot().draft, 'Unsent text')
+  assert.deepEqual(draft.state.getSnapshot().attachmentIds, ['draft-file'])
+  assert.equal(h.retainCounts.get('a'), 1)
+  c.dispose()
+})
+
+test('refresh rechecks host capability, selection, loading, and sending before rebuilding history', async () => {
+  const h = host(false, ['a', 'b'])
+  const drafts = addDraftInputs(h)
+  const { calls, targets } = addRefreshTargets(h)
+  const target = targets.get('a')
+  const state = target.state.getSnapshot()
+  const c = mount(h)
+  c.open('a')
+
+  await assert.rejects(c.refresh('b'), /unavailable/)
+  h.ctx.layout.selectPanel('settings')
+  assert.equal(c.canRefresh('a'), false)
+  await assert.rejects(c.refresh('a'), /unavailable/)
+  h.ctx.layout.selectPanel(null)
+  h.row('a', { running: true })
+  assert.equal(c.canRefresh('a'), false)
+  await assert.rejects(c.refresh('a'), /unavailable/)
+  h.row('a', { running: false })
+
+  for (const patch of [
+    { openState: 'cold' }, { openState: 'loading' }, { running: true },
+    { removed: true }, { awaitingFirstTurn: true }, { pendingSubmissions: [{}] },
+  ]) {
+    target.state.set({ ...state, ...patch })
+    assert.equal(c.canRefresh('a'), false)
+    await assert.rejects(c.refresh('a'), /unavailable/)
+  }
+  target.state.set(state)
+  drafts.inputFor(target.ctx).update({ phase: 'sending' })
+  assert.equal(c.canRefresh('a'), false)
+  await assert.rejects(c.refresh('a'), /unavailable/)
+  drafts.inputFor(target.ctx).update({ phase: 'plain' })
+  delete target.session.resync
+  assert.equal(c.canRefresh('a'), false)
+  await assert.rejects(c.refresh('a'), /unavailable/)
+  assert.deepEqual(calls, [])
+  c.dispose()
+})
+
+test('active refresh availability follows the session and input without changing the selected tab', async () => {
+  const h = host(true, ['a', 'b'])
+  const drafts = addDraftInputs(h)
+  const { targets } = addRefreshTargets(h)
+  const a = targets.get('a')
+  const b = targets.get('b')
+  const input = drafts.inputFor(a.ctx)
+  const ready = a.state.getSnapshot()
+  a.state.set({ ...ready, openState: 'loading' })
+  const c = mount(h)
+  c.open('a')
+  assert.equal(c.getSnapshot().refreshableId, null)
+  assert.equal(a.state.listenerCount(), 1)
+  assert.equal(input.state.listenerCount(), 1)
+  const refreshableIds = []
+  const stop = c.subscribe(() => refreshableIds.push(c.getSnapshot().refreshableId))
+
+  a.state.set(ready)
+  await flush()
+  input.update({ draft: 'Unsent draft' })
+  await flush()
+  input.update({ phase: 'adjudicating' })
+  await flush()
+  input.update({ phase: 'plain' })
+  await flush()
+  assert.deepEqual(refreshableIds, ['a', null, 'a'])
+  assert.equal(c.getSnapshot().activeId, 'a')
+  assert.equal(input.state.getSnapshot().draft, 'Unsent draft')
+
+  c.open('b')
+  assert.equal(c.getSnapshot().refreshableId, 'b')
+  assert.equal(a.state.listenerCount(), 0)
+  assert.equal(input.state.listenerCount(), 0)
+  assert.equal(b.state.listenerCount(), 1)
+  stop()
+  c.dispose()
+  assert.equal(b.state.listenerCount(), 0)
+})
+
+test('refresh rejects history errors in the host snapshot and remains retryable', async () => {
+  const h = host(true, ['a'])
+  const { calls, targets } = addRefreshTargets(h)
+  const target = targets.get('a')
+  const state = target.state.getSnapshot()
+  const resync = target.session.resync
+  target.session.resync = async () => { target.state.set({ ...state, openState: 'error' }) }
+  const c = mount(h)
+  c.open('a')
+
+  await assert.rejects(c.refresh('a'), /Could not refresh/)
+  assert.equal(c.canRefresh('a'), true)
+  target.session.resync = async function () {
+    await resync.call(this)
+    target.state.set(state)
+  }
+  await c.refresh('a')
+  assert.deepEqual(calls, ['a'])
+  assert.equal(c.getSnapshot().activeId, 'a')
+  c.dispose()
+})
+
+test('moving a blank tab changes its workspace and transfers its draft and attachment', async () => {
+  const h = host(true, ['a', 'c'], [workspace('source', ['a']), workspace('target', ['c'])])
+  const drafts = addDraftInputs(h)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('c')
+  c.open('a')
+  drafts.inputFor({ id: 'a' }).update({ draft: 'Unsent text', attachmentIds: ['draft-file'] })
+  assert.equal(c.canMoveBlank('a', 'source'), false)
+  assert.equal(c.canMoveBlank('a', 'missing'), false)
+  assert.equal(c.canMoveBlank('a', 'target'), true)
+
+  let measured = false
+  await c.moveBlank('a', 'target', targetId => {
+    measured = true
+    assert.equal(targetId, 'new-1')
+    assert.equal(c.getSnapshot().activeId, 'a')
+    assert.deepEqual(ids(c), ['a', 'c'])
+  })
+  assert.equal(measured, true)
+
+  const next = c.getSnapshot().activeId
+  assert.equal(next, 'new-1')
+  assert.deepEqual(ids(c), ['c', 'new-1'])
+  assert.equal(c.getSnapshot().tabs[1].workspaceId, 'target')
+  assert.deepEqual(h.createCalls, [{ workspaceId: 'target' }])
+  assert.equal(drafts.inputFor({ id: next }).state.getSnapshot().draft, 'Unsent text')
+  assert.deepEqual(drafts.inputFor({ id: next }).state.getSnapshot().attachmentIds, ['draft-file'])
+  assert.equal(drafts.fileOwners.get('draft-file'), next)
+  assert.equal(drafts.inputFor({ id: 'a' }).state.getSnapshot().draft, '')
+  assert.deepEqual(drafts.inputFor({ id: 'a' }).state.getSnapshot().attachmentIds, [])
+  c.dispose()
+})
+
+test('moving a blank tab preserves its structured editor document', async () => {
+  const h = host(true, ['a'], [workspace('source', ['a']), workspace('target')])
+  const drafts = addDraftInputs(h, true)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('a')
+  const source = drafts.inputFor({ id: 'a' })
+  const draft = {
+    text: '/file @controller.ts\n> Context',
+    references: [{ source: 'files', ref: '/source/controller.ts', offset: 6, length: 14, label: 'controller.ts', clipboardText: '@controller.ts', appearance: 'file' }],
+    command: { token: '/file ' },
+    quotes: [{ offset: 21, length: 9, text: 'Context' }],
+  }
+  source.setDraft(draft)
+
+  await c.moveBlank('a', 'target')
+
+  const target = drafts.inputFor({ id: 'new-1' })
+  assert.equal(c.getSnapshot().activeId, 'new-1')
+  assert.deepEqual(target.draftSnapshot, draft)
+  assert.deepEqual(source.draftSnapshot, { text: '', references: [] })
+  c.dispose()
+})
+
+test('moves a structure-only draft and protects a destination with structure and no text', async () => {
+  const h = host(true, ['a'], [workspace('source', ['a']), workspace('target')])
+  const drafts = addDraftInputs(h, true)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('a')
+  const source = drafts.inputFor({ id: 'a' })
+  const firstTarget = drafts.inputFor({ id: 'new-1' })
+  const sourceDraft = { text: '', references: [], command: { token: '/file ' } }
+  const targetDraft = { text: '', references: [], command: { token: '/goal ' } }
+  source.setDraft(sourceDraft)
+  firstTarget.setDraft(targetDraft)
+
+  await assert.rejects(c.moveBlank('a', 'target'), /destination already has a draft/)
+  assert.deepEqual(ids(c), ['a'])
+  assert.deepEqual(source.draftSnapshot, sourceDraft)
+  assert.deepEqual(firstTarget.draftSnapshot, targetDraft)
+
+  await c.moveBlank('a', 'target')
+  assert.deepEqual(drafts.inputFor({ id: 'new-2' }).draftSnapshot, sourceDraft)
+  assert.deepEqual(source.draftSnapshot, { text: '', references: [] })
+  c.dispose()
+})
+
+test('leaves a structured draft and its attachments in the source after failed destination navigation', async () => {
+  const h = host(true, ['a'], [workspace('source', ['a']), workspace('target')])
+  const drafts = addDraftInputs(h, true)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('a')
+  const source = drafts.inputFor({ id: 'a' })
+  const draft = { text: '> Context', references: [], quotes: [{ offset: 0, length: 9, text: 'Context' }] }
+  source.setDraft(draft)
+  source.addAttachments(['draft-file'])
+  h.ctx.conversation.rebindDraftFiles('a', ['draft-file'])
+  h.ctx.uiWorkspace.openSession = () => { throw new Error('Destination unavailable') }
+
+  await assert.rejects(c.moveBlank('a', 'target'), /Destination unavailable/)
+
+  const target = drafts.inputFor({ id: 'new-1' })
+  assert.deepEqual(ids(c), ['a'])
+  assert.deepEqual(source.draftSnapshot, draft)
+  assert.deepEqual(source.state.getSnapshot().attachmentIds, ['draft-file'])
+  assert.deepEqual(target.draftSnapshot, { text: '', references: [] })
+  assert.deepEqual(target.state.getSnapshot().attachmentIds, [])
+  assert.equal(drafts.fileOwners.get('draft-file'), 'a')
+  c.dispose()
+})
+
+test('keeps a draft with references on a host that only accepts plain text', async () => {
+  const h = host(false, ['a'], [workspace('source', ['a']), workspace('target')])
+  const drafts = addDraftInputs(h)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('a')
+  const source = drafts.inputFor({ id: 'a' })
+  const occurrences = [{ source: 'files', ref: '/source/controller.ts', occurrenceId: 1 }]
+  source.update({ draft: '@controller.ts', occurrences })
+
+  await assert.rejects(c.moveBlank('a', 'target'), /cannot transfer a structured draft/)
+
+  assert.deepEqual(ids(c), ['a'])
+  assert.deepEqual(h.createCalls, [])
+  assert.equal(source.state.getSnapshot().draft, '@controller.ts')
+  assert.deepEqual(source.state.getSnapshot().occurrences, occurrences)
+  c.dispose()
+})
+
+for (const [before, order] of [['c', ['b', 'new-1', 'c']], [null, ['b', 'c', 'new-1']]]) {
+  test('moving a blank tab honors the previewed destination ' + (before ?? 'end'), async () => {
+    const h = host(true, ['a', 'b', 'c'], [workspace('source', ['a']), workspace('target', ['b', 'c'])])
+    addDraftInputs(h)
+    h.row('a', { blank: true })
+    const c = mount(h)
+    for (const id of ['a', 'b', 'c', 'a']) c.open(id)
+    await c.moveBlank('a', 'target', undefined, before)
+    assert.deepEqual(ids(c), order)
+    c.dispose()
+  })
+}
+
+test('leaves the original tab when the source is sending or destination creation fails', async () => {
+  const h = host(false, ['a'], [workspace('source', ['a']), workspace('target')])
+  const drafts = addDraftInputs(h)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('a')
+  drafts.inputFor({ id: 'a' }).update({ phase: 'sending', draft: 'Still here' })
+  await assert.rejects(c.moveBlank('a', 'target'), /blank draft/)
+  assert.deepEqual(h.createCalls, [])
+  drafts.inputFor({ id: 'a' }).update({ phase: 'plain' })
+  h.ctx.sessions.create = async () => { throw new Error('Unavailable workspace') }
+  await assert.rejects(c.moveBlank('a', 'target'), /Unavailable workspace/)
+  assert.deepEqual(ids(c), ['a'])
+  assert.equal(drafts.inputFor({ id: 'a' }).state.getSnapshot().draft, 'Still here')
+  c.dispose()
+})
+
+test('rechecks that the original is blank when a move races with the first message', async () => {
+  const h = host(false, ['a'], [workspace('source', ['a']), workspace('target')])
+  const drafts = addDraftInputs(h)
+  h.row('a', { blank: true })
+  const c = mount(h)
+  c.open('a')
+  const draft = drafts.inputFor({ id: 'a' })
+  draft.setDraft('Unsent text')
+  const create = h.ctx.sessions.create
+  h.ctx.sessions.create = async options => {
+    const id = await create(options)
+    h.row('a', { blank: false })
+    return id
+  }
+
+  await c.moveBlank('a', 'target')
+
+  assert.deepEqual(ids(c), ['a'])
+  assert.equal(draft.state.getSnapshot().draft, 'Unsent text')
+  assert.equal(drafts.inputFor({ id: 'new-1' }).state.getSnapshot().draft, '')
+  c.dispose()
+})
+
 test('group colors follow the strip from left to right and count only groups with open tabs', async () => {
   const h = projectWindow(true)
   const extra = { ...workspace('extra', ['spare']), path: '/projects/extra' }
@@ -138,6 +513,24 @@ for (const modern of [false, true]) {
     assert.equal(h.wsList.listenerCount(), 0)
     assert.equal(h.panel.listenerCount(), 0)
     for (const value of h.retainCounts.values()) assert.equal(value, 0)
+  })
+
+  test(version + ' keeps the global page selected while closing its underlying conversation tabs', () => {
+    const h = host(modern)
+    const c = mount(h)
+    for (const id of ['a', 'b', 'c']) c.open(id)
+    h.ctx.layout.selectPanel('plugins')
+    c.close('c')
+    assert.equal(h.panel.getSnapshot().activePanelId, 'plugins')
+    assert.equal(c.getSnapshot().activeId, 'b')
+    assert.deepEqual(ids(c), ['a', 'b'])
+    c.closeToRight('a', false)
+    assert.equal(h.panel.getSnapshot().activePanelId, 'plugins')
+    assert.equal(c.getSnapshot().activeId, 'a')
+    c.close('a')
+    assert.equal(h.panel.getSnapshot().activePanelId, 'plugins')
+    assert.deepEqual(ids(c), [])
+    c.dispose()
   })
 
   test(version + ' restores tab order after startup, follows renames and archives, and preserves an empty strip', async () => {

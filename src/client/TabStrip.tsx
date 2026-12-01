@@ -1,23 +1,31 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type DOMAttributes, type PointerEvent as ReactPointerEvent, type KeyboardEvent, type MouseEvent } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { Menu, StateDot, type MenuItem } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Menu, StateDot, Toast, type MenuItem } from '@deepseek-ai/dsh-client-ui-primitives'
 import type {} from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { PropsRuntime, Translate } from '@deepseek-ai/dsh-client-ui-slots'
-import type { SessionTab, TabController, TabSnapshot } from './controller.ts'
+import { EMPTY_PANEL_ID, type SessionTab, type TabController, type TabSnapshot } from './controller.ts'
 import type { TabKey } from './locales.ts'
 import { AboutButton } from './AboutDialog.tsx'
+import { NavigationIcon, type NavigationTab, type NavigationTabs } from './navigationTabs.tsx'
 import type { TimelineInstaller } from './timelineInstaller.ts'
 import { npmPluginUrl, type PluginUpdateStore } from './updates.ts'
 import { TabSurface } from './TabSurface.tsx'
-import { startTabPointerDrag } from './tabDrag.ts'
+import { animateTabLanding, sidebarWorkspaceDrop, startTabPointerDrag } from './tabDrag.ts'
 import type { TabMenuAction, TabMenuBridge } from './tabMenu.ts'
 import { workspaceColor, workspaceInk, workspaceLine } from './workspaceColor.ts'
 import css from './tabs.module.css'
 import compactHeader from './compactHeader.module.css'
 
-// Both host generations render a flex column with data-phase inside this slot,
-// including on the empty conversation screen. Other main panels own different slots.
-const panelSelector = '[data-slot="main.conversation"] > [data-phase], [data-dsh-tab-plugin-empty]'
+// A conversation mounts its header under its own slot. Navigation pages instead
+// share the center column that contains the keyed main slot.
+const conversationSelector = '[data-slot="main.conversation"] > [data-phase], [data-dsh-tab-plugin-empty]'
+
+type StripTab = SessionTab & { readonly panel?: NavigationTab }
+
+interface WorkspaceLanding {
+  readonly previous: ReadonlyMap<Element, number>
+  readonly moved: Map<string, number>
+}
 
 function revealTab(list: HTMLElement, item: HTMLElement): void {
   const area = list.getBoundingClientRect()
@@ -40,38 +48,46 @@ function isMouseClick(event: MouseEvent): boolean {
   return matchMedia('(hover: hover) and (pointer: fine)').matches
 }
 
-function useTabMount(): HTMLDivElement | null {
-  const [mount, setMount] = useState<HTMLDivElement | null>(null)
-  useLayoutEffect(() => {
+function useTabMount(navigationPage: boolean): { seat: HTMLDivElement } | null {
+  const [seat] = useState(() => {
     const seat = document.createElement('div')
     seat.dataset.dshTabPlugin = 'mount'
     seat.classList.add(css.mount, compactHeader.anchor)
-
+    return seat
+  })
+  const [attachment, setAttachment] = useState<{ seat: HTMLDivElement } | null>(null)
+  useLayoutEffect(() => () => seat.remove(), [seat])
+  useLayoutEffect(() => {
     const locate = (): void => {
-      if (seat.isConnected) return
+      if (seat.isConnected && observerTarget === seat.parentElement) return
       observer.disconnect()
-      const panel = document.querySelector<HTMLElement>(panelSelector)
+      const panel = navigationPage
+        ? document.querySelector('[data-slot="main"]')?.parentElement
+        : document.querySelector<HTMLElement>(conversationSelector)
       if (panel) {
-        panel.prepend(seat)
+        if (seat.parentElement !== panel) panel.prepend(seat)
+        observerTarget = panel
         // A session switch or a main-panel change can replace an ancestor. Avoid
         // observing streamed message mutations while the tab strip is mounted.
         for (let node: Element | null = panel; node; node = node.parentElement) {
           observer.observe(node, { childList: true })
         }
-        setMount(seat)
+        // Keep the portal node, but let layout effects see that it moved to a new panel.
+        setAttachment({ seat })
       } else {
-        setMount(null)
+        seat.remove()
+        setAttachment(null)
         observer.observe(document.body, { childList: true, subtree: true })
       }
     }
-    const observer = new MutationObserver(locate)
+    let observerTarget: Element | undefined
+    const observer = new MutationObserver(() => {
+      if (!seat.isConnected) flushSync(locate)
+    })
     locate()
-    return () => {
-      observer.disconnect()
-      seat.remove()
-    }
-  }, [])
-  return mount
+    return () => observer.disconnect()
+  }, [navigationPage, seat])
+  return attachment
 }
 
 export interface TabStripProps extends Pick<PropsRuntime<'shell.overlay'>, 'usePanelInfo'> {
@@ -79,24 +95,39 @@ export interface TabStripProps extends Pick<PropsRuntime<'shell.overlay'>, 'useP
   menu: TabMenuBridge
   installer: TimelineInstaller
   updates: PluginUpdateStore
+  navigation: NavigationTabs
   t: Translate<TabKey>
 }
 
-export function TabStrip({ controller, menu, installer, updates, t, usePanelInfo }: TabStripProps) {
+export function TabStrip({ controller, menu, installer, updates, navigation, t, usePanelInfo }: TabStripProps) {
   const panelId = usePanelInfo(panel => panel.activePanelId)
-  useLayoutEffect(() => { controller.observePanel(panelId) }, [controller, panelId])
+  useLayoutEffect(() => {
+    controller.observePanel(panelId)
+    navigation.observe(panelId)
+  }, [controller, navigation, panelId])
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
-  if (!snapshot.tabs.length) return null
-  return <OpenTabStrip controller={controller} menu={menu} installer={installer} updates={updates} t={t} snapshot={snapshot} />
+  const panelTabs = useSyncExternalStore(navigation.subscribe, navigation.getSnapshot)
+  const navigationPage = panelId !== null && panelId !== EMPTY_PANEL_ID
+  const activePanel = panelTabs.find(tab => tab.id === panelId)
+  if ((!snapshot.tabs.length && !panelTabs.length) || (navigationPage && !activePanel)) return null
+  return <OpenTabStrip controller={controller} menu={menu} installer={installer} updates={updates}
+    navigation={navigation} t={t} snapshot={snapshot} panelTabs={panelTabs} activePanel={activePanel} />
 }
 
-function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, snapshot }: Omit<TabStripProps, 'usePanelInfo'> & { snapshot: TabSnapshot }) {
-  const mount = useTabMount()
+function OpenTabStrip({ controller, menu: menuBridge, installer, updates, navigation, t, snapshot, panelTabs, activePanel }:
+Omit<TabStripProps, 'usePanelInfo'> & { snapshot: TabSnapshot, panelTabs: readonly NavigationTab[], activePanel?: NavigationTab }) {
+  const attachment = useTabMount(activePanel !== undefined)
+  const mount = attachment?.seat ?? null
   const availableVersion = useSyncExternalStore(updates.subscribe, updates.getSnapshot)
   const updateLabel = availableVersion ? t('update.details', { version: availableVersion }) : null
-  const { tabs, activeId, workspaces, collapsedWorkspaceIds, workspaceColorSlots } = snapshot
+  const { tabs, activeId: sessionId, workspaces, collapsedWorkspaceIds, workspaceColorSlots } = snapshot
+  const panelId = (panel: NavigationTab) => 'panel:' + panel.id
+  const activeId = activePanel ? panelId(activePanel) : sessionId
+  const displayedPanels: StripTab[] = panelTabs.map(panel => ({
+    id: panelId(panel), title: panel.title, running: false, workspaceId: '', panel,
+  }))
   const collapsed = new Set(collapsedWorkspaceIds)
-  const visibleTabs = tabs.filter(tab => tab.id === activeId || !collapsed.has(tab.workspaceId))
+  const visibleTabs: StripTab[] = [...tabs.filter(tab => tab.id === sessionId || !collapsed.has(tab.workspaceId)), ...displayedPanels]
   const scroller = useRef<HTMLDivElement>(null)
   const createButton = useRef<HTMLButtonElement>(null)
   const rightActions = useRef<HTMLDivElement>(null)
@@ -105,9 +136,21 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
   const pendingFocus = useRef<string | null>(null)
   const widthAtClose = useRef<{ mount: number, actions: number } | null>(null)
   const stopDrag = useRef<(() => void) | undefined>(undefined)
+  const workspaceLanding = useRef<WorkspaceLanding | null>(null)
+  const workspaceAnimations = useRef<Animation[]>([])
   const strip = useRef<HTMLDivElement>(null)
   const errorNode = useRef<HTMLSpanElement>(null)
   const [error, setError] = useState<TabKey | null>(null)
+  const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(() => new Set())
+  const activeTab = useRef(activeId)
+  const refreshToastSequence = useRef(0)
+  const [refreshFeedback, setRefreshFeedback] = useState<{ id: string, ok: boolean, sequence: number } | null>(null)
+  const currentRefreshFeedback = refreshFeedback?.id === activeId ? refreshFeedback : null
+  const refreshToast = currentRefreshFeedback?.ok ? currentRefreshFeedback : null
+  const visibleError = currentRefreshFeedback?.ok === false ? 'error.refresh' : error
+  const dismissRefreshToast = useCallback(() => {
+    setRefreshFeedback(current => current === refreshToast ? null : current)
+  }, [refreshToast])
   // The tab holding keyboard focus. Arrow keys move it without opening the session.
   const [focusedId, setFocusedId] = useState<string | null>(null)
   const hintNode = useRef<HTMLSpanElement>(null)
@@ -117,7 +160,15 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
   const menuAnchor = menu?.anchor
   const getMenuAnchor = useCallback(() => menuAnchor ?? null, [menuAnchor])
 
+  useLayoutEffect(() => {
+    activeTab.current = activeId
+    setRefreshFeedback(current => current?.id === activeId ? current : null)
+  }, [activeId])
+
   useLayoutEffect(() => () => { stopDrag.current?.() }, [mount])
+  useLayoutEffect(() => () => {
+    for (const animation of workspaceAnimations.current) animation.cancel()
+  }, [])
 
   const showHint = (anchor: HTMLElement, text: string, delay: number): void => {
     window.clearTimeout(hintTimer.current)
@@ -170,6 +221,14 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
     return () => window.clearTimeout(timer)
   }, [error])
 
+  useEffect(() => {
+    if (refreshFeedback?.ok !== false) return
+    const timer = window.setTimeout(() => {
+      setRefreshFeedback(current => current === refreshFeedback ? null : current)
+    }, 5000)
+    return () => window.clearTimeout(timer)
+  }, [refreshFeedback])
+
   // The message hangs from the strip's end, outside the panel it would otherwise sit under.
   useLayoutEffect(() => {
     const node = errorNode.current
@@ -177,7 +236,7 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
     if (!node || !anchor) return
     node.style.top = `${Math.round(anchor.bottom + 4)}px`
     node.style.right = `${Math.round(document.documentElement.clientWidth - anchor.right + 8)}px`
-  }, [error])
+  }, [visibleError])
 
   useLayoutEffect(() => {
     const list = scroller.current
@@ -195,7 +254,7 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
         })
         return
       }
-      const focusedTab = list.querySelector<HTMLElement>('[data-tab-workspace]:has(:focus-visible)')
+      const focusedTab = list.querySelector<HTMLElement>('[data-tab-workspace]:has(:focus-visible), [data-tab-panel]:has(:focus-visible)')
       const item = focusedTab ?? (activeId ? tabButtons.current.get(activeId)?.parentElement : null)
       if (item) revealTab(list, item)
       markOverflow(list)
@@ -209,7 +268,7 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [activeId, mount])
+  }, [activeId, mount, attachment])
 
   useEffect(() => {
     const list = scroller.current
@@ -251,23 +310,81 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
       if (id && scroller.current && button?.parentElement) revealTab(scroller.current, button.parentElement)
     })
     return () => cancelAnimationFrame(frame)
-  }, [tabs, activeId, collapsedWorkspaceIds, mount])
+  }, [tabs, panelTabs, activeId, collapsedWorkspaceIds, mount, attachment])
+
+  useLayoutEffect(() => {
+    const pending = workspaceLanding.current
+    const list = scroller.current
+    if (!pending || !mount || !list?.isConnected || !tabs.some(tab => pending.moved.has(tab.id))) return
+    workspaceLanding.current = null
+    for (const animation of workspaceAnimations.current) animation.cancel()
+    workspaceAnimations.current = []
+    if (list.hasAttribute('data-reordering') || matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+    const arrivals = new Map<HTMLElement, number>()
+    for (const [id, left] of pending.moved) {
+      const item = tabButtons.current.get(id)?.parentElement
+      if (item) arrivals.set(item, left)
+    }
+    for (const item of Array.from(list.children)) {
+      if (!(item instanceof HTMLElement)) continue
+      const arrival = arrivals.get(item)
+      const before = arrival ?? pending.previous.get(item)
+      if (before === undefined) continue
+      const distance = before - item.getBoundingClientRect().left
+      const animation = animateTabLanding(item, distance, arrival !== undefined, 240)
+      if (animation) workspaceAnimations.current.push(animation)
+    }
+  }, [tabs, mount, attachment])
 
   const open = (id: string): void => {
     setError(null)
-    if (controller.getSnapshot().activeId === id) return
-    try { controller.open(id) } catch {
+    if (activeId === id) return
+    const panel = displayedPanels.find(tab => tab.id === id)?.panel
+    if ((panel || activePanel) && tabButtons.current.get(id)?.matches(':focus-visible')) pendingFocus.current = id
+    try {
+      if (panel) navigation.select(panel.id)
+      else if (activePanel && sessionId === id) navigation.select(null)
+      else controller.open(id)
+    } catch {
       pendingFocus.current = null
       setError('error.open')
+    }
+  }
+
+  const refresh = async (id: string): Promise<void> => {
+    if (refreshing.has(id) || !controller.canRefresh(id)) return
+    hideHint()
+    setError(null)
+    setRefreshFeedback(null)
+    setRefreshing(ids => new Set(ids).add(id))
+    let ok = false
+    try {
+      await controller.refresh(id)
+      ok = true
+    } catch {
+      // A failed refresh is shown only while its conversation is selected.
+    } finally {
+      if (activeTab.current === id && controller.getSnapshot().activeId === id) {
+        setRefreshFeedback({ id, ok, sequence: ++refreshToastSequence.current })
+      }
+      setRefreshing(ids => {
+        const remaining = new Set(ids)
+        remaining.delete(id)
+        return remaining
+      })
     }
   }
 
   const close = (id: string, index: number, mouse = false): void => {
     setError(null)
     const item = tabButtons.current.get(id)?.parentElement
+    const tab = visibleTabs[index]
+    if (!tab || tab.id !== id) return
+    const next = visibleTabs[index + 1]
     // Keep the next close button beneath a stationary pointer until it leaves
     // the strip. Flex would otherwise expand the survivors after each close.
-    if (mouse && visibleTabs[index + 1]?.workspaceId === visibleTabs[index]?.workspaceId && item && mount && scroller.current) {
+    if (mouse && next && next.workspaceId === tab.workspaceId && Boolean(next.panel) === Boolean(tab.panel) && item && mount && scroller.current) {
       scroller.current.style.setProperty('--tabs-close-width', item.getBoundingClientRect().width + 'px')
       widthAtClose.current = { mount: mount.clientWidth, actions: rightActions.current?.offsetWidth ?? 0 }
     } else {
@@ -276,8 +393,21 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
     // Closing a background tab must leave the caret in the draft being edited.
     const restoreFocus = item?.contains(document.activeElement) || visibleTabs.length === 1
     try {
-      controller.close(id)
-      if (restoreFocus) pendingFocus.current = controller.getSnapshot().activeId ?? ''
+      if (tab.panel) {
+        let nextId = activeId
+        if (id === activeId) {
+          const previous = visibleTabs[index - 1]
+          const neighbor = next?.panel ? next : previous?.panel ? previous : null
+          if (neighbor?.panel) navigation.select(neighbor.panel.id)
+          else navigation.select(null)
+          nextId = neighbor?.id ?? sessionId
+        }
+        navigation.remove(tab.panel.id)
+        if (restoreFocus) pendingFocus.current = nextId ?? ''
+      } else {
+        controller.close(id)
+        if (restoreFocus) pendingFocus.current = activePanel ? activeId : controller.getSnapshot().activeId ?? ''
+      }
     } catch {
       releaseWidth()
       pendingFocus.current = null
@@ -350,6 +480,7 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
   const navigate = (event: KeyboardEvent<HTMLButtonElement>, index: number): void => {
     if (event.defaultPrevented || event.metaKey || event.altKey) return
     if (event.ctrlKey) {
+      const tab = visibleTabs[index]!
       // Chrome exposes these moves when a tab has keyboard focus.
       const previous = event.shiftKey ? 'PageUp' : 'ArrowLeft'
       const next = event.shiftKey ? 'PageDown' : 'ArrowRight'
@@ -357,12 +488,11 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
       event.preventDefault()
       event.stopPropagation()
       const to = index + (event.key === previous ? -1 : 1)
-      const tab = visibleTabs[index]!
       const neighbor = visibleTabs[to]
-      if (neighbor && neighbor.workspaceId === tab.workspaceId) {
-        pendingFocus.current = tab.id
-        controller.move(tab.id, tabs.indexOf(neighbor))
-      }
+      if (!neighbor || neighbor.workspaceId !== tab.workspaceId || Boolean(neighbor.panel) !== Boolean(tab.panel)) return
+      pendingFocus.current = tab.id
+      if (tab.panel && neighbor.panel) navigation.move(tab.panel.id, neighbor.panel.id)
+      else controller.move(tab.id, tabs.indexOf(neighbor))
       return
     }
     if (event.shiftKey) return
@@ -388,18 +518,56 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
     if (button?.parentElement && scroller.current) revealTab(scroller.current, button.parentElement)
   }
 
-  const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, tab: SessionTab): void => {
+  const startDrag = (event: ReactPointerEvent<HTMLButtonElement>, tab: StripTab): void => {
     const list = scroller.current
     const item = event.currentTarget.parentElement
     if (!list || !item || !event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return
     stopDrag.current?.()
+    for (const animation of workspaceAnimations.current) animation.cancel()
+    workspaceAnimations.current = []
+    const panel = tab.panel
     stopDrag.current = startTabPointerDrag(event.nativeEvent, list, item, {
       onStart: releaseWidth,
+      workspaceAt: !panel && controller.canMoveBlank(tab.id) ? (x, y, railItem) => {
+        const hit = railItem ?? document.elementFromPoint(x, y)
+        const group = hit?.closest<HTMLElement>('[data-workspace-id], [data-tab-workspace]')
+        const target = group && list.contains(group)
+          ? { id: group.dataset.workspaceId ?? group.dataset.tabWorkspace, element: group }
+          : sidebarWorkspaceDrop(hit)
+        if (target?.id && controller.canMoveBlank(tab.id, target.id)) return { id: target.id, element: target.element }
+      } : undefined,
+      onWorkspaceCommit(workspace, releaseLeft, beforeId, clearPreview) {
+        setError(null)
+        let arrivalId: string | undefined
+        return controller.moveBlank(tab.id, workspace, targetId => {
+          const rail = scroller.current
+          if (rail && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            workspaceLanding.current ??= {
+              previous: new Map(Array.from(rail.isConnected ? rail.children : [], node => [node, node.getBoundingClientRect().left])),
+              moved: new Map(),
+            }
+            workspaceLanding.current.moved.set(targetId, releaseLeft)
+            arrivalId = targetId
+          }
+          clearPreview()
+        }, beforeId).catch(() => {
+          if (arrivalId) {
+            workspaceLanding.current?.moved.delete(arrivalId)
+            if (!workspaceLanding.current?.moved.size) workspaceLanding.current = null
+          }
+          setError('error.moveWorkspace')
+        })
+      },
       onCommit(toIndex) {
+        // The drop animation measures the new DOM order before the next paint.
+        if (panel) {
+          const target = navigation.getSnapshot()[toIndex]
+          if (target) flushSync(() => navigation.move(panel.id, target.id))
+          return
+        }
         const current = controller.getSnapshot().tabs
         const target = current.filter(candidate => candidate.workspaceId === tab.workspaceId)[toIndex]
         if (!target) return
-        // The drop animation measures the new DOM order before the next paint.
         flushSync(() => {
           controller.move(tab.id, current.indexOf(target))
           open(tab.id)
@@ -434,21 +602,25 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
     } as CSSProperties
   }
 
-  function renderTab(tab: SessionTab, name: string, groupStyle?: CSSProperties) {
+  function renderTab(tab: StripTab, name: string, groupStyle?: CSSProperties) {
     const index = visibleIndices.get(tab.id)
     if (index === undefined) return null
     const active = activeId === tab.id
     const title = tab.title.trim() || t('tab.untitled')
-    const accessibleTitle = `${title} · ${name}`
+    const accessibleTitle = tab.panel ? title : `${title} · ${name}`
     const closeLabel = `${t('tab.close')} · ${accessibleTitle}`
+    const reloading = refreshing.has(tab.id)
+    const showRefresh = active && !tab.panel && !tab.running && (reloading || snapshot.refreshableId === tab.id)
+    const refreshLabel = t(reloading ? 'tab.refreshing' : 'tab.refresh')
     const state = tab.running ? t('tab.running') : tab.unread && t(tab.unread === 'failed' ? 'tab.failed' : 'tab.unread')
     const label = state ? `${accessibleTitle} · ${state}` : accessibleTitle
     return (
       <div className={css.item} role="presentation" key={tab.id} style={groupStyle}
-        data-tab-workspace={tab.workspaceId}
+        data-tab-workspace={tab.panel ? undefined : tab.workspaceId}
+        data-tab-panel={tab.panel?.id}
         data-active={active || undefined} data-running={tab.running || undefined} data-unread={tab.unread}
         onMouseDown={event => { if (event.button === 1) event.preventDefault() }}
-        onContextMenu={event => openMenu(event, tab.id, title)}
+        onContextMenu={tab.panel ? undefined : event => openMenu(event, tab.id, title)}
         onAuxClick={event => {
           if (event.button !== 1) return
           event.preventDefault()
@@ -460,14 +632,14 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
         <button
           ref={node => { if (node) tabButtons.current.set(tab.id, node); else tabButtons.current.delete(tab.id) }}
           className={css.tab} type="button" role="tab" aria-selected={active}
-          data-dsh-tab-plugin="tab" data-session-id={tab.id}
+          data-dsh-tab-plugin="tab" data-session-id={tab.panel ? undefined : tab.id} data-panel-id={tab.panel?.id}
           tabIndex={tab.id === focusable ? 0 : -1} title={label} aria-label={label}
           aria-posinset={index + 1} aria-setsize={visibleTabs.length}
           aria-keyshortcuts="Delete Control+ArrowLeft Control+ArrowRight Control+Shift+PageUp Control+Shift+PageDown"
           onPointerDown={event => startDrag(event, tab)} onFocus={() => setFocusedId(tab.id)}
           onClick={() => open(tab.id)} onKeyDown={e => navigate(e, index)}
         >
-          {tab.running ? (
+          {tab.panel ? <NavigationIcon title={title} active={active} /> : tab.running ? (
             <svg className={css.status} viewBox="0 0 16 16" aria-hidden="true" data-dsh-tab-plugin="running">
               <circle className={css.statusTrack} cx="8" cy="8" r="6" />
               <circle className={css.statusArc} cx="8" cy="8" r="6" pathLength="100" />
@@ -482,9 +654,23 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
             <span className={css.title}>{title}</span>
           </span>
         </button>
+        {showRefresh && (
+          <button
+            className={css.refresh} type="button"
+            aria-label={`${refreshLabel} · ${accessibleTitle}`} aria-disabled={reloading || undefined}
+            data-dsh-tab-plugin="refresh" data-session-id={tab.id} data-refreshing={reloading || undefined}
+            tabIndex={tab.id === focusable ? 0 : -1}
+            {...hintProps(refreshLabel)}
+            onMouseDown={event => { if (event.button === 0) event.preventDefault() }}
+            onClick={() => { void refresh(tab.id) }}
+          >
+            <svg aria-hidden="true" viewBox="0 0 16 16"><path d="M13 7a5.1 5.1 0 1 0-.65 4M13 3.5V7H9.5" /></svg>
+          </button>
+        )}
         <button
           className={css.close} type="button" title={closeLabel} aria-label={closeLabel}
-          data-dsh-tab-plugin="close" data-session-id={tab.id} tabIndex={tab.id === focusable ? 0 : -1}
+          data-dsh-tab-plugin="close" data-session-id={tab.panel ? undefined : tab.id} data-panel-id={tab.panel?.id}
+          tabIndex={tab.id === focusable ? 0 : -1}
           onMouseDown={event => { if (event.button === 0) event.preventDefault() }}
           onClick={event => close(tab.id, index, isMouseClick(event))}
         >
@@ -528,6 +714,7 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
             {members.map(tab => renderTab(tab, name, groupStyle))}
           </Fragment>
         })}
+        {displayedPanels.map(tab => renderTab(tab, ''))}
       </div>
       <button
         ref={createButton} className={css.add} type="button"
@@ -552,9 +739,17 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
     </div>,
     mount,
   )}
-  {error && createPortal(
-    <span ref={errorNode} className={css.error} role="alert" data-dsh-tab-plugin="error">{t(error)}</span>,
+  {visibleError && createPortal(
+    <span ref={errorNode} className={css.error} role="alert" data-dsh-tab-plugin="error">{t(visibleError)}</span>,
     document.body,
+  )}
+  {refreshToast !== null && (
+    <Toast key={refreshToast.sequence} anchor={strip.current} text={t('toast.refreshDone')} holdMs={1800} onDone={dismissRefreshToast}
+      icon={<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor"
+        strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"
+        style={{ color: 'var(--dsw-alias-state-success-primary, #238751)' }} aria-hidden="true"
+      ><circle cx="8" cy="8" r="6" /><path d="m5.3 8 1.8 1.8 3.6-3.6" /></svg>}
+    />
   )}
   {hint && createPortal(
     <span ref={hintNode} className={css.hint} aria-hidden="true" data-dsh-tab-plugin="tooltip">{hint.text}</span>,

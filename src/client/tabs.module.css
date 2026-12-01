@@ -113,8 +113,13 @@
 .item[data-active] { z-index: 1; color: var(--tabs-text); }
 
 .item[data-settling] { z-index: 2; }
-.item[data-dragging] { z-index: 3; will-change: transform; }
+.item[data-dragging] { z-index: 3; will-change: transform; pointer-events: none; }
 .list[data-reordering], .list[data-reordering] button { cursor: grabbing; }
+:global([data-dsh-tab-workspace-drop]) {
+  outline: 2px solid var(--dsw-alias-state-business-primary, Highlight);
+  outline-offset: -2px;
+  border-radius: 8px;
+}
 .item[data-dragging]:not([data-active]) .tab {
   border-radius: 8px 8px 0 0;
   background: var(--tabs-page);
@@ -124,7 +129,7 @@
 .item[data-dragging]::before, .item[data-dragging] + .item::before { visibility: hidden; }
 
 @media (prefers-reduced-motion: no-preference) {
-  .list[data-reordering] .item:not([data-dragging]) {
+  .list[data-reordering] > :not([data-dragging]) {
     transition: transform 140ms cubic-bezier(.2, .7, .2, 1);
   }
 }
@@ -146,7 +151,7 @@
   pointer-events: none;
 }
 
-.item:not([data-tab-workspace='']) .surface {
+.item[data-tab-workspace]:not([data-tab-workspace='']) .surface {
   --tab-wing: var(--tabs-group-wing);
   --tab-foot-height: 12px;
   --tab-outline: var(--group-rail);
@@ -258,7 +263,7 @@
 }
 
 /* Keep the rail at the strip edge regardless of the label's line height. */
-.groupControls::after, .item:not([data-tab-workspace='']):not([data-active]) .tab::after {
+.groupControls::after, .item[data-tab-workspace]:not([data-tab-workspace=''], [data-active]) .tab::after {
   content: '';
   position: absolute;
   height: var(--tabs-rail-width);
@@ -275,20 +280,21 @@
   border-start-start-radius: 0;
   border-end-start-radius: 0;
 }
-.groupControls:has(+ .item:not([data-tab-workspace='']))::after {
+.groupControls:has(+ .item[data-tab-workspace]:not([data-tab-workspace='']))::after {
   inset-inline-end: calc(0px - var(--group-gap));
   border-start-end-radius: 0;
   border-end-end-radius: 0;
 }
-.item:not([data-tab-workspace='']):not([data-active]) .tab::after {
+.item[data-tab-workspace]:not([data-tab-workspace=''], [data-active]) .tab::after {
   inset-inline: 0;
   inset-block-end: 0;
 }
 /* Bridge the gap to the previous tab of the group, so the line stays unbroken. */
-.item:not([data-tab-workspace='']) + .item:not([data-tab-workspace='']):not([data-active]) .tab::after {
+.item[data-tab-workspace]:not([data-tab-workspace=''])
+  + .item[data-tab-workspace]:not([data-tab-workspace=''], [data-active]) .tab::after {
   inset-inline-start: calc(0px - var(--tabs-gap));
 }
-.item:not(:has(+ .item:not([data-tab-workspace='']))) .tab::after {
+.item:not(:has(+ .item[data-tab-workspace]:not([data-tab-workspace='']))) .tab::after {
   border-start-end-radius: var(--tabs-rail-width);
   border-end-end-radius: var(--tabs-rail-width);
 }
@@ -299,8 +305,8 @@
 .groupControls:has(+ .groupControls)::after {
   inset-inline-end: calc(0px - var(--group-gap) - var(--tabs-group-wing));
 }
-.groupControls:has(+ .item[data-tab-workspace='']),
-.item:not([data-tab-workspace='']):has(+ .item[data-tab-workspace='']) {
+.groupControls:has(+ .item:is([data-tab-workspace=''], [data-tab-panel])),
+.item[data-tab-workspace]:not([data-tab-workspace='']):has(+ .item:is([data-tab-workspace=''], [data-tab-panel])) {
   margin-inline-end: var(--tabs-group-wing);
 }
 
@@ -312,7 +318,7 @@
   min-width: 0;
   height: 100%;
   padding-block: 0;
-  padding-inline: 12px 31px;
+  padding-inline: var(--tab-leading-inset, 12px) 31px;
   border-radius: 8px;
   text-align: start;
   font-weight: 400;
@@ -334,7 +340,7 @@
   white-space: nowrap;
 }
 
-.strip .close {
+.strip :is(.close, .refresh) {
   position: absolute;
   top: 50%;
   transform: translateY(-50%);
@@ -350,12 +356,27 @@
   from { opacity: 0; transform: scale(0.4); }
 }
 
-.conversationIcon, .status {
+.conversationIcon, .status, .navigationIcon {
   flex: none;
   width: 14px;
   height: 14px;
   pointer-events: none;
 }
+
+.navigationIcon {
+  display: inline-grid;
+  place-items: center;
+}
+
+.navigationIconSeat { display: contents; }
+
+.navigationIcon svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
+.navigationIcon:has(.navigationIconSeat > svg) > svg { display: none; }
 
 .conversationIcon {
   fill: none;
@@ -398,7 +419,7 @@
   100% { stroke-dasharray: 6 100; stroke-dashoffset: -94; }
 }
 
-.strip .close, .strip .add, .strip .about {
+.strip .close, .strip .refresh, .strip .add, .strip .about {
   display: inline-grid;
   flex: none;
   place-items: center;
@@ -412,6 +433,26 @@
   width: 24px;
   height: 24px;
 }
+
+.strip .refresh {
+  inset-inline-start: calc(var(--tab-leading-inset, 12px) - 5px);
+  width: 24px;
+  height: 24px;
+  opacity: var(--tab-refresh-opacity, 0);
+  pointer-events: var(--tab-refresh-hit, none);
+}
+
+.item:has(> .refresh) .conversationIcon {
+  opacity: calc(1 - var(--tab-refresh-opacity, 0));
+}
+
+.list:not([data-reordering]) .item:has(> .refresh:is(:focus-visible, [data-refreshing])) {
+  --tab-refresh-opacity: 1;
+  --tab-refresh-hit: auto;
+}
+
+.strip .refresh[data-refreshing] { cursor: progress; }
+.refresh[data-refreshing] svg { animation: status-spin 900ms linear infinite; }
 
 .strip .add, .strip .about {
   align-self: flex-end;
@@ -486,7 +527,7 @@
 
 .list:empty + .add { margin-inline-start: 12px; }
 
-.close svg, .add svg, .about svg {
+.close svg, .refresh svg, .add svg, .about svg {
   display: block;
   width: 14px;
   height: 14px;
@@ -546,7 +587,7 @@
   /* The detached 28px hover face shares its top edge with the active tab.
      Center all desktop controls on that band, including while the pointer is away. */
   .groupControls, .strip .tab { padding-block-end: 4px; }
-  .strip .close { top: calc(50% - 2px); }
+  .strip :is(.close, .refresh) { top: calc(50% - 2px); }
   .strip :is(.add, .about, .update) { margin-block-end: 6px; }
   .item:not([data-active]) + .item:not([data-active])::before { top: calc(50% - 9px); }
 
@@ -565,8 +606,13 @@
   .item:has(> .tab:active)::after { background: var(--tabs-face-pressed); }
   .item:hover::before, .item:hover + .item::before { opacity: 0; }
 
+  .list:not([data-reordering]) .item:hover:has(> .refresh) {
+    --tab-refresh-opacity: 1;
+    --tab-refresh-hit: auto;
+  }
+
   /* Keep the close target at 24px; its own hover disc is 20px. */
-  .strip .close::before {
+  .strip :is(.close, .refresh)::before {
     content: '';
     position: absolute;
     z-index: -1;
@@ -575,15 +621,15 @@
     pointer-events: none;
   }
 
-  .list:not([data-reordering]) .close:hover::before { background: var(--tabs-pressed); }
-  .list:not([data-reordering]) .close:active::before { background: var(--dsw-alias-interactive-bg-hover-accent, var(--tabs-pressed)); }
+  .list:not([data-reordering]) :is(.close, .refresh):hover::before { background: var(--tabs-pressed); }
+  .list:not([data-reordering]) :is(.close, .refresh):active::before { background: var(--dsw-alias-interactive-bg-hover-accent, var(--tabs-pressed)); }
   .strip .add:hover { background: var(--tabs-hover); }
   /* A wash of the label's own ink: darker on pale colors, lighter on deep ones. */
   .strip .groupHeader:hover::before {
     box-shadow: inset 0 0 0 100px color-mix(in srgb, var(--workspace-ink, currentColor) 14%, transparent);
   }
   .strip :is(.add, .about):active { background: var(--tabs-pressed); }
-  .strip :is(.close, .add, .about):hover { color: var(--tabs-text); }
+  .strip :is(.close, .refresh, .add, .about):hover { color: var(--tabs-text); }
   .strip .about:hover:not(:active) { background: var(--tabs-hover); }
   .strip .update:hover:not(:active) {
     border-color: light-dark(#afc3ef, #576fa4);
@@ -607,15 +653,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   .statusArc { animation: none; stroke-dasharray: 70 100; }
+  .refresh[data-refreshing] svg { animation: none; }
   .unread { animation: none; }
   .hint { animation: none; }
 }
 
 @container dsh-session-tab (max-width: 108px) {
-  .strip .tab {
-    column-gap: 4px;
-    padding-inline-start: 7px;
-  }
+  .strip :is(.tab, .refresh) { --tab-leading-inset: 7px; }
+  .strip .tab { column-gap: 4px; }
   .tabCaption { gap: 2px; }
 }
 

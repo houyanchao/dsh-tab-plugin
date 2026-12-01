@@ -27,6 +27,7 @@ export interface TabWorkspace {
 export interface TabSnapshot {
   readonly tabs: readonly SessionTab[]
   readonly activeId: string | null
+  readonly refreshableId: string | null
   readonly workspaces: readonly TabWorkspace[]
   /** Each open group's place among the groups of the strip, left to right. */
   readonly workspaceColorSlots: ReadonlyMap<string, number>
@@ -39,10 +40,14 @@ export interface TabController {
   observePanel(id: string | null): void
   /** A newly forked session opens immediately after its source tab, if still open. */
   open(id: string, forkedFrom?: string): void
+  canRefresh(id: string): boolean
+  refresh(id: string): Promise<void>
   close(id: string): void
   /** Close every tab after `id` in strip order, or only those in its own group. */
   closeToRight(id: string, sameGroup: boolean): void
   move(id: string, toIndex: number): void
+  canMoveBlank(id: string, workspaceId?: string): boolean
+  moveBlank(id: string, workspaceId: string, beforeLanding?: (targetId: string) => void, beforeId?: string | null): Promise<void>
   toggleGroup(workspaceId: string): void
   create(): Promise<void>
   /** Follow the host's shared read state instead of the window's own record. */
@@ -53,6 +58,53 @@ export interface TabController {
 interface Observable<T> {
   getSnapshot(): T
   subscribe(notify: () => void): () => void
+}
+
+interface DraftState {
+  draft: string
+  phase: string
+  queue: readonly unknown[]
+  attachmentIds: readonly string[]
+  occurrences?: readonly unknown[]
+}
+
+interface DraftDocument {
+  readonly text: string
+  readonly references: readonly unknown[]
+  readonly command?: unknown
+  readonly quotes?: readonly unknown[]
+}
+
+interface DraftInput {
+  state: Observable<DraftState>
+  // Newer InputShells expose the editor-independent document alongside plain text.
+  readonly draftSnapshot?: DraftDocument
+  setDraft(draft: string | DraftDocument): void
+  addAttachments(ids: readonly string[]): boolean
+  removeAttachment(id: string): void
+}
+
+interface ScopedSession {
+  getSnapshot(): {
+    blank: boolean, running: boolean, removed?: boolean,
+    awaitingFirstTurn?: boolean, pendingSubmissions?: readonly unknown[]
+    openState?: 'cold' | 'loading' | 'open' | 'error'
+  }
+  subscribe?(notify: () => void): () => void
+  // Both supported host generations implement this on their live Session,
+  // but do not include it in the public SessionFace.
+  resync?(): Promise<void>
+}
+
+interface RefreshTarget {
+  session: ScopedSession
+  input: Observable<DraftState> | undefined
+  resync(): Promise<void>
+}
+
+interface SessionReference {
+  ready: Promise<unknown>
+  release(): void
 }
 
 interface SessionRow {
@@ -95,10 +147,14 @@ interface Host {
     list: Observable<SessionList>
     clear?(): void
     create(options: { workspaceId?: string }): Promise<string>
-    retain?(id: string, options: { source: string }): {
-      ready: Promise<unknown>
-      release(): void
-    }
+    retain?(id: string, options: { source: string }): SessionReference
+    binding?(id: string): { ctx: Context, session: ScopedSession } | undefined
+    scope?(id: string): Context | undefined
+    sessionOf?(scope: Context): ScopedSession | undefined
+  }
+  conversation?: {
+    input: { for(scope: Context): DraftInput }
+    rebindDraftFiles?(id: string, attachments: readonly string[], uploadImages: boolean): void
   }
   workspaces: {
     list: Observable<WorkspaceList>
@@ -182,7 +238,9 @@ function defaultWorkspace(current: string | null, list: SessionList, work: Works
 }
 
 export function createTabController(ctx: Context): TabController {
-  const { sessions, workspaces, uiWorkspace, layout } = ctx as unknown as Host
+  const host = ctx as unknown as Host
+  const { sessions, workspaces, uiWorkspace, layout } = host
+  const conversationService = () => ctx.get ? ctx.get('conversation') as Host['conversation'] : host.conversation
   const saved = readWindow()
   let { ids, empty, restoreSelection, recent, collapsedWorkspaceIds } = saved
   let workspaceColorSlots: ReadonlyMap<string, number> = new Map()
@@ -204,12 +262,15 @@ export function createTabController(ctx: Context): TabController {
   let stored: string | undefined
   const listeners = new Set<() => void>()
   const references = new Map<string, { release(): void }>()
+  const movingBlanks = new Set<string>()
+  const refreshes = new Map<string, Promise<void>>()
+  let refreshWatch: { id: string, target: RefreshTarget, stop(): void } | undefined
   let sourceItems: readonly Workspace[] | undefined
   const owners = new Map<string, string>()
   const groupOrder = new Map<string, number>()
   let choices: TabWorkspace[] = []
   let snapshot: TabSnapshot = {
-    tabs: [], activeId: null, workspaces: choices, workspaceColorSlots, collapsedWorkspaceIds,
+    tabs: [], activeId: null, refreshableId: null, workspaces: choices, workspaceColorSlots, collapsedWorkspaceIds,
   }
 
   function indexWorkspaces(items: readonly Workspace[]): void {
@@ -255,7 +316,8 @@ export function createTabController(ctx: Context): TabController {
     return layout.panelInfo ? layout.panelInfo.getSnapshot().activePanelId : observedPanel
   }
 
-  function navigate(id: string | null): void {
+  function navigate(id: string | null, keepPage = false): void {
+    const page = keepPage ? activePanel() : null
     restoreSelection = false
     if (id !== null) {
       uiWorkspace.openSession(id)
@@ -266,6 +328,10 @@ export function createTabController(ctx: Context): TabController {
       observedPanel = EMPTY_PANEL_ID
       empty = true
       sessions.clear?.()
+    }
+    if (page && page !== EMPTY_PANEL_ID) {
+      layout.selectPanel(page)
+      observedPanel = page
     }
   }
 
@@ -384,16 +450,19 @@ export function createTabController(ctx: Context): TabController {
       }
     }
     const activeId = selected
+    const target = refreshTarget(activeId, list, work, panel)
+    watchRefreshTarget(activeId, target)
+    const refreshableId = activeId && !refreshes.has(activeId) && refreshAllowed(activeId, target) ? activeId : null
     const sameTabs = tabs.length === snapshot.tabs.length && tabs.every((tab, index) => {
       const previous = snapshot.tabs[index]
       return previous?.id === tab.id && previous.title === tab.title && previous.running === tab.running
         && previous.workspaceId === tab.workspaceId && previous.unread === tab.unread
     })
-    if (sameTabs && snapshot.activeId === activeId
+    if (sameTabs && snapshot.activeId === activeId && snapshot.refreshableId === refreshableId
       && snapshot.workspaces === choices
       && snapshot.collapsedWorkspaceIds === collapsedWorkspaceIds && snapshot.workspaceColorSlots === workspaceColorSlots) return
     snapshot = {
-      tabs: sameTabs ? snapshot.tabs : tabs, activeId, workspaces: choices,
+      tabs: sameTabs ? snapshot.tabs : tabs, activeId, refreshableId, workspaces: choices,
       collapsedWorkspaceIds, workspaceColorSlots,
     }
     for (const notify of listeners) notify()
@@ -427,6 +496,73 @@ export function createTabController(ctx: Context): TabController {
     sync()
   }
 
+  function refreshTarget(id: string | null, list: SessionList, work: WorkspaceList, panel: string | null | undefined): RefreshTarget | undefined {
+    if (disposed || id === null || panel != null) return
+    const row = list.byId[id]
+    if (!row || row.running || work.archivedSessionIds.includes(id)) return
+    const binding = sessions.binding?.(id)
+    const resync = binding?.session.resync
+    if (!binding || typeof resync !== 'function') return
+    return { session: binding.session, input: conversationService()?.input.for(binding.ctx).state, resync }
+  }
+
+  function activeRefreshTarget(id: string): RefreshTarget | undefined {
+    if (snapshot.activeId !== id) return
+    const list = sessions.list.getSnapshot()
+    if (currentSession(list, hostActive) !== id) return
+    return refreshTarget(id, list, workspaces.list.getSnapshot(), activePanel())
+  }
+
+  function refreshAllowed(id: string, target: RefreshTarget | undefined): boolean {
+    if (!target || movingBlanks.has(id)) return false
+    const state = target.session.getSnapshot()
+    const phase = target.input?.getSnapshot().phase
+    return !state.running && !state.removed && !state.awaitingFirstTurn && !state.pendingSubmissions?.length
+      && (state.openState === 'open' || state.openState === 'error')
+      && phase !== 'adjudicating' && phase !== 'submitting' && phase !== 'sending'
+  }
+
+  function watchRefreshTarget(id: string | null, target: RefreshTarget | undefined): void {
+    if (refreshWatch?.id === id && refreshWatch.target.session === target?.session && refreshWatch.target.input === target?.input) return
+    refreshWatch?.stop()
+    refreshWatch = undefined
+    if (id === null || !target) return
+    const update = () => {
+      const available = !refreshes.has(id) && refreshAllowed(id, target)
+      if (available !== (snapshot.refreshableId === id)) schedule()
+    }
+    const stopSession = target.session.subscribe?.(update)
+    const stopInput = target.input?.subscribe(update)
+    refreshWatch = { id, target, stop() { stopSession?.(); stopInput?.() } }
+  }
+
+  function canRefresh(id: string): boolean {
+    return !refreshes.has(id) && refreshAllowed(id, activeRefreshTarget(id))
+  }
+
+  function refresh(id: string): Promise<void> {
+    const pending = refreshes.get(id)
+    if (pending) return pending
+    // Keep the in-flight entry through the host history replacement, even
+    // when the user switches away and returns before it finishes.
+    const attempt = Promise.resolve().then(async () => {
+      const target = activeRefreshTarget(id)
+      if (!target || !refreshAllowed(id, target)) {
+        throw new Error('The conversation is unavailable for refresh.')
+      }
+      const { session, resync } = target
+      await resync.call(session)
+      // Business failures may resolve the host promise and set openState.
+      if (session.getSnapshot().openState !== 'open') throw new Error('Could not refresh the conversation.')
+    }).finally(() => {
+      refreshes.delete(id)
+      schedule()
+    })
+    refreshes.set(id, attempt)
+    schedule()
+    return attempt
+  }
+
   function close(id: string): void {
     if (disposed) return
     sync()
@@ -441,7 +577,7 @@ export function createTabController(ctx: Context): TabController {
         ?? neighbors[0]
       const target = neighbor?.id ?? null
       previousGroupSelection = target
-      navigate(target)
+      navigate(target, true)
     }
     ids = ids.filter(candidate => candidate !== id)
     sync()
@@ -459,7 +595,7 @@ export function createTabController(ctx: Context): TabController {
     if (!closing.size) return
     if (activeId !== null && closing.has(activeId)) {
       previousGroupSelection = id
-      navigate(id)
+      navigate(id, true)
     }
     ids = ids.filter(candidate => !closing.has(candidate))
     sync()
@@ -479,6 +615,116 @@ export function createTabController(ctx: Context): TabController {
     let index = 0
     ids = ids.map(key => slots.has(key) ? group[index++]! : key)
     sync()
+  }
+
+  function blankDropAllowed(id: string, workspaceId?: string): boolean {
+    const list = sessions.list.getSnapshot()
+    const row = list.byId[id]
+    const work = workspaces.list.getSnapshot()
+    const owner = ownerOf(id, list)
+    return !disposed && !!conversationService()?.input && ids.includes(id) && row?.blank === true && !row.running
+      && row.origin !== 'subagent' && !work.archivedSessionIds.includes(id)
+      && work.items.some(workspace => workspace.workspaceId !== owner
+        && (workspaceId === undefined || workspace.workspaceId === workspaceId))
+  }
+
+  function canMoveBlank(id: string, workspaceId?: string): boolean {
+    return !movingBlanks.has(id) && blankDropAllowed(id, workspaceId)
+  }
+
+  function readBlankDraft(id: string) {
+    const scope = sessions.scope?.(id)
+    const state = scope && sessions.sessionOf?.(scope)?.getSnapshot()
+    const input = scope && conversationService()?.input.for(scope)
+    const draft = input?.state.getSnapshot()
+    if (!state?.blank || state.running || state.removed || state.awaitingFirstTurn || state.pendingSubmissions?.length
+      || !input || !draft || (draft.phase !== 'plain' && draft.phase !== 'claimed') || draft.queue.length) {
+      throw new Error('The conversation is no longer available as a blank draft.')
+    }
+    const draftDocument = input.draftSnapshot
+    if (!draftDocument && (draft.occurrences?.length || draft.phase === 'claimed')) {
+      throw new Error('The host cannot transfer a structured draft.')
+    }
+    const text = draftDocument?.text ?? draft.draft
+    const hasStructure = !!draftDocument && Boolean(draftDocument.references.length || draftDocument.quotes?.length || draftDocument.command !== undefined)
+    return { input, draftDocument, text, hasStructure, attachmentIds: draft.attachmentIds }
+  }
+
+  async function moveBlank(id: string, workspaceId: string, beforeLanding?: (targetId: string) => void, beforeId?: string | null): Promise<void> {
+    if (!canMoveBlank(id, workspaceId)) return
+    movingBlanks.add(id)
+    schedule()
+    let sourceRef: SessionReference | undefined
+    let targetRef: SessionReference | undefined
+    try {
+      sourceRef = sessions.retain?.(id, { source: 'dsh-tab-plugin' })
+      await sourceRef?.ready
+      if (!blankDropAllowed(id, workspaceId)) return
+      readBlankDraft(id)
+      const targetId = await sessions.create({ workspaceId })
+      if (!blankDropAllowed(id, workspaceId)) return
+      targetRef = sessions.retain?.(targetId, { source: 'dsh-tab-plugin' })
+      await targetRef?.ready
+      if (!blankDropAllowed(id, workspaceId)) return
+
+      const from = readBlankDraft(id)
+      const to = readBlankDraft(targetId)
+      if (to.text || to.hasStructure || to.attachmentIds.length) throw new Error('The destination already has a draft.')
+      if (from.hasStructure && !to.draftDocument) throw new Error('The host cannot transfer a structured draft.')
+      const { attachmentIds } = from
+      const draft = to.draftDocument ? from.draftDocument ?? from.text : from.text
+      const hasDraft = Boolean(from.text || from.hasStructure)
+      const conversation = conversationService()
+      if (attachmentIds.length && !conversation?.rebindDraftFiles) throw new Error('The host cannot transfer draft attachments.')
+      const activate = snapshot.activeId === id
+      let attachmentsAdded = false
+      let draftAttempted = false
+      try {
+        if (attachmentIds.length) {
+          if (!to.input.addAttachments(attachmentIds)) throw new Error('The destination refused the attachments.')
+          attachmentsAdded = true
+          conversation?.rebindDraftFiles?.(targetId, attachmentIds, true)
+        }
+        if (hasDraft) {
+          draftAttempted = true
+          to.input.setDraft(draft)
+        }
+        beforeLanding?.(targetId)
+        if (activate) navigate(targetId, true)
+      } catch (error) {
+        try {
+          if (draftAttempted) to.input.setDraft('')
+        } finally {
+          if (attachmentsAdded) {
+            try { conversation?.rebindDraftFiles?.(id, attachmentIds, true) }
+            finally { for (const attachment of attachmentIds) to.input.removeAttachment(attachment) }
+          }
+        }
+        throw error
+      }
+      if (hasDraft) from.input.setDraft('')
+      for (const attachment of attachmentIds) from.input.removeAttachment(attachment)
+
+      pendingOwners.set(targetId, workspaceId)
+      if (beforeId === undefined) {
+        ids = ids.map(open => open === id ? targetId : open)
+      } else {
+        ids = ids.filter(open => open !== id && open !== targetId)
+        const anchor = beforeId && ownerOf(beforeId, sessions.list.getSnapshot()) === workspaceId ? ids.indexOf(beforeId) : -1
+        ids.splice(anchor >= 0 ? anchor : ids.length, 0, targetId)
+      }
+      recent = recent.map(open => open === id ? targetId : open)
+      if (targetRef && !references.has(targetId)) {
+        references.set(targetId, targetRef)
+        targetRef = undefined
+      }
+      sync()
+    } finally {
+      sourceRef?.release()
+      targetRef?.release()
+      movingBlanks.delete(id)
+      schedule()
+    }
   }
 
   function toggleGroup(workspaceId: string): void {
@@ -530,7 +776,7 @@ export function createTabController(ctx: Context): TabController {
       observedPanel = id
       schedule()
     },
-    open, close, closeToRight, move, toggleGroup, create,
+    open, canRefresh, refresh, close, closeToRight, move, canMoveBlank, moveBlank, toggleGroup, create,
     followStatus(source) {
       if (disposed) return () => {}
       statusSource = source
@@ -546,6 +792,8 @@ export function createTabController(ctx: Context): TabController {
     dispose() {
       if (disposed) return
       disposed = true
+      refreshWatch?.stop()
+      refreshWatch = undefined
       for (const stop of stops) stop()
       listeners.clear()
       for (const ref of references.values()) ref.release()

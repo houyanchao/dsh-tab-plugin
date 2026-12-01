@@ -1,25 +1,76 @@
 interface TabDragOptions {
   onStart(): void
-  /** Commit the new index among visible tabs in this workspace before measuring the landing position. */
+  /** Commit the new index among sortable peers before measuring the landing position. */
   onCommit(toIndex: number): void
+  workspaceAt?(x: number, y: number, railItem?: HTMLElement): { id: string, element: HTMLElement } | undefined
+  onWorkspaceCommit?(workspaceId: string, releaseLeft: number, beforeId: string | null | undefined, clearPreview: () => void): Promise<void>
 }
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max))
+const foregroundLandings = new WeakMap<HTMLElement, Animation>()
+
+export function sidebarWorkspaceDrop(hit: Element | null): { id: string, element: HTMLElement } | undefined {
+  const browser = hit?.closest('[data-slot="sidebar.workspaces"]')
+  if (!browser) return
+  const row = hit?.closest<HTMLElement>('[data-row-key^="workspace:"]')
+  if (row && browser.contains(row)) {
+    const id = row.dataset.rowKey?.slice('workspace:'.length)
+    return id ? { id, element: row } : undefined
+  }
+
+  // DSH 0.1 exposes no row ID. React keys the rendered workspace sections by
+  // workspace ID, which keeps identity stable across duplicate names and reordering.
+  const legacyRow = hit?.closest<HTMLElement>('[role="treeitem"][aria-expanded][draggable="true"]')
+  const section = legacyRow?.parentElement?.closest('[role="tree"] > div')
+  if (!legacyRow || !section || !browser.contains(section)) return
+  const property = Object.keys(section).find(key => key.startsWith('__reactFiber$'))
+  if (!property) return
+  const fiber = (section as unknown as Record<string, { key: string | null, stateNode: Node }>)[property]
+  if (fiber?.stateNode === section && typeof fiber.key === 'string' && fiber.key) {
+    return { id: fiber.key, element: legacyRow }
+  }
+}
+
+export function animateTabLanding(node: HTMLElement, distance: number, foreground = false, duration = 145): Animation | undefined {
+  if (Math.abs(distance) < 0.5) return
+  const animation = node.animate([{ transform: `translateX(${distance}px)` }, { transform: 'translateX(0)' }], {
+    duration, easing: 'cubic-bezier(.2,.75,.25,1)',
+  })
+  if (foreground) {
+    foregroundLandings.set(node, animation)
+    node.dataset.settling = ''
+    animation.onfinish = animation.oncancel = () => {
+      if (foregroundLandings.get(node) !== animation) return
+      foregroundLandings.delete(node)
+      delete node.dataset.settling
+    }
+  }
+  return animation
+}
 
 /** Start tracking one tab press. A tap or a touch gesture keeps its browser behavior. */
 export function startTabPointerDrag(
   event: PointerEvent, list: HTMLElement, item: HTMLElement, options: TabDragOptions,
 ): () => void {
+  const { tabWorkspace, tabPanel } = item.dataset
   if (!event.isPrimary || event.button !== 0 || !['mouse', 'pen'].includes(event.pointerType)
-    || event.ctrlKey || item.parentElement !== list || item.dataset.tabWorkspace === undefined) return () => {}
+    || event.ctrlKey || item.parentElement !== list || (tabWorkspace === undefined && tabPanel === undefined)) return () => {}
 
-  const siblings = Array.from(list.children, child => ({
+  const siblings = Array.from(list.children, (child, index) => ({
+    index,
     node: child as HTMLElement,
     workspace: (child as HTMLElement).dataset.tabWorkspace,
+    panel: (child as HTMLElement).dataset.tabPanel,
+    sessionId: child.querySelector<HTMLElement>('[role="tab"]')?.dataset.sessionId,
+    left: 0,
+    width: 0,
   }))
-  const nodes = siblings.filter(sibling => sibling.workspace === item.dataset.tabWorkspace).map(sibling => sibling.node)
-  if (nodes.length < 2) return () => {}
-  const from = nodes.indexOf(item)
+  const isPeer = (sibling: (typeof siblings)[number]) =>
+    tabPanel === undefined ? sibling.workspace === tabWorkspace : sibling.panel !== undefined
+  const sourceIndex = siblings.findIndex(sibling => sibling.node === item)
+  const group = siblings.filter(isPeer)
+  if (group.length < 2 && !options.workspaceAt) return () => {}
+  const from = group.indexOf(siblings[sourceIndex]!)
   const pointer = event.pointerId
   const startX = event.clientX
   const startY = event.clientY
@@ -33,18 +84,24 @@ export function startTabPointerDrag(
   let y = event.clientY
   let grabbing = false
   let finished = false
+  let holding = false
+  let previewCleared = false
   let frame = 0
   let previousTime = 0
   let viewportWidth = 0
   let maxScroll = 0
-  let siblingWidths: number[] = []
+  let tabStep = 0
+  const workspaceHeaders = new Map<string, HTMLElement>()
   let slots: { left: number; width: number; landing: number }[] = []
   let destination = from
-  let overGroup = false
+  let insertion = -1
+  let beforeId: string | null | undefined
+  let canSortWithinGroup = false
+  let workspaceTarget: ReturnType<NonNullable<TabDragOptions['workspaceAt']>>
 
   const sameList = () => list.isConnected && list.children.length === siblings.length
-    && siblings.every(({ node, workspace }, index) =>
-      list.children[index] === node && node.dataset.tabWorkspace === workspace)
+    && siblings.every(({ node, workspace, panel }, index) =>
+      list.children[index] === node && node.dataset.tabWorkspace === workspace && node.dataset.tabPanel === panel)
   const overRail = (clientY: number, rail = list.getBoundingClientRect()) =>
     clientY >= rail.top - 24 && clientY <= rail.bottom + 24
 
@@ -59,6 +116,8 @@ export function startTabPointerDrag(
       return
     }
     const rail = list.getBoundingClientRect()
+    const first = slots[0]!
+    const last = slots[slots.length - 1]!
     // Continue scrolling even when the pointer is held still at an edge.
     if (scroll && maxScroll && overRail(y, rail)) {
       const edge = Math.min(44, rail.width / 4)
@@ -67,7 +126,11 @@ export function startTabPointerDrag(
       const elapsed = clamp(time - previousTime, 1, 32)
       if (strength) {
         const distance = Math.sign(strength) * Math.max(1, strength ** 2 * elapsed * 0.85)
-        const next = clamp(list.scrollLeft + distance, 0, maxScroll)
+        // A group-only drag needs to reveal at most the group's two ends.
+        const min = options.workspaceAt ? 0 : Math.min(list.scrollLeft, first.left)
+        const max = options.workspaceAt ? maxScroll
+          : Math.min(maxScroll, Math.max(list.scrollLeft, last.left + last.width - viewportWidth))
+        const next = clamp(list.scrollLeft + distance, min, max)
         if (Math.abs(next - list.scrollLeft) >= 0.5) {
           list.scrollLeft = next
           schedule()
@@ -75,30 +138,88 @@ export function startTabPointerDrag(
       }
     }
     previousTime = time
-    const source = slots[from]!
-    const first = slots[0]!
-    const last = slots[slots.length - 1]!
     const contentX = x - rail.left + list.scrollLeft
-    overGroup = x >= rail.left && x <= rail.right && overRail(y, rail)
+    const onRail = x >= rail.left && x <= rail.right && y >= rail.top && y <= rail.bottom
+    // Hit-test the resting slots. A neighbor sliding out from under the pointer
+    // must not change the destination or close the gap it just opened.
+    const railHit = onRail ? siblings.find((s, i) => {
+      const next = siblings[i + 1]
+      return contentX >= s.left && contentX < (next?.left ?? s.left + s.width)
+    }) : undefined
+    const nextWorkspace = options.workspaceAt?.(x, y, onRail ? railHit?.node ?? list : undefined)
+    const sameWorkspace = nextWorkspace && workspaceTarget?.id === nextWorkspace.id
+    // Keep the group highlighted while its individual tabs slide past the pointer.
+    if (onRail && nextWorkspace) nextWorkspace.element = workspaceHeaders.get(nextWorkspace.id) ?? nextWorkspace.element
+    if (workspaceTarget?.element !== nextWorkspace?.element) {
+      workspaceTarget?.element.removeAttribute('data-dsh-tab-workspace-drop')
+      nextWorkspace?.element.setAttribute('data-dsh-tab-workspace-drop', '')
+    }
+    workspaceTarget = nextWorkspace
+    const source = slots[from]!
+    const pointerInGroup = x >= rail.left && x <= rail.right
       && contentX >= first.left && contentX < last.left + last.width
-    const left = overGroup ? clamp(contentX - grabFraction * source.width, first.landing, last.landing) : source.left
+    // Tool tabs clamp to their own region. A conversation drop outside its
+    // group must resolve to another workspace or cancel.
+    const overSourceGroup = railHit?.workspace === tabWorkspace || railHit?.node.dataset.workspaceId === tabWorkspace
+    canSortWithinGroup = overRail(y, rail) && (tabPanel !== undefined
+      || (!workspaceTarget && (pointerInGroup || (options.workspaceAt !== undefined && overSourceGroup))))
+    const pointerLeft = contentX - grabFraction * source.width
+    let left = source.left
+    if (options.workspaceAt) {
+      // The same tab follows the pointer across group headings and gaps.
+      left = clamp(pointerLeft, list.scrollLeft, list.scrollLeft + Math.max(0, viewportWidth - source.width))
+    } else if (canSortWithinGroup) {
+      left = clamp(pointerLeft, first.landing, last.landing)
+    }
     item.style.transform = `translateX(${left - source.left}px)`
 
     // Compare with the original slots, never with a moving neighbor's visual box.
     // Crossing halfway to the next landing position makes room for the dragged tab.
     let next = from
-    if (overGroup) {
+    if (canSortWithinGroup) {
       next = 0
       while (next + 1 < slots.length && left > (slots[next]!.landing + slots[next + 1]!.landing) / 2) next++
     }
-    if (next === destination) return
+    let targetSlot = -1
+    beforeId = undefined
+    if (nextWorkspace) {
+      const hovered = railHit?.workspace === nextWorkspace.id && railHit.sessionId ? railHit : undefined
+      // The heading and the leading half of the first tab share one insertion slot.
+      const anchor = hovered ?? siblings.find(s => s.workspace === nextWorkspace.id && s.sessionId)
+      if (anchor) {
+        targetSlot = anchor.index
+        if (hovered) {
+          // Once the gap opens, require a deliberate crossing to reverse the transition.
+          const margin = Math.min(8, hovered.width / 8)
+          let midpoint = hovered.left + hovered.width / 2
+          if (sameWorkspace && insertion === targetSlot) midpoint += margin
+          if (sameWorkspace && insertion === targetSlot + 1) midpoint -= margin
+          if (contentX > midpoint) targetSlot++
+        }
+        const following = siblings[targetSlot]
+        beforeId = following?.workspace === nextWorkspace.id ? following.sessionId ?? null : null
+      }
+    }
+    if (next === destination && targetSlot === insertion) return
     destination = next
-    for (let i = 0; i < nodes.length; i++) {
+    insertion = targetSlot
+    if (targetSlot >= 0) {
+      for (const [i, { node }] of siblings.entries()) {
+        if (node === item) continue
+        const shift = i > sourceIndex && i < targetSlot ? -tabStep : i >= targetSlot && i < sourceIndex ? tabStep : 0
+        node.style.transform = shift ? `translateX(${shift}px)` : ''
+      }
+      return
+    }
+    for (const sibling of siblings) {
+      if (!isPeer(sibling)) sibling.node.style.removeProperty('transform')
+    }
+    for (let i = 0; i < group.length; i++) {
       if (i === from) continue
       let shift = 0
       if (i > from && i <= next) shift = source.left - slots[from + 1]!.left
       if (i < from && i >= next) shift = source.left + source.width - slots[from - 1]!.left - slots[from - 1]!.width
-      nodes[i]!.style.transform = shift ? `translateX(${shift}px)` : ''
+      group[i]!.node.style.transform = shift ? `translateX(${shift}px)` : ''
     }
   }
 
@@ -126,13 +247,18 @@ export function startTabPointerDrag(
     const rail = list.getBoundingClientRect()
     viewportWidth = list.clientWidth
     maxScroll = Math.max(0, list.scrollWidth - viewportWidth)
-    siblingWidths = siblings.map(({ node }) => node.getBoundingClientRect().width)
-    const width = item.getBoundingClientRect().width
-    slots = nodes.map((node, index) => {
-      const rect = node.getBoundingClientRect()
-      const left = rect.left - rail.left + list.scrollLeft
-      return { left, width: rect.width, landing: index > from ? left + rect.width - width : left }
-    })
+    for (const sibling of siblings) {
+      const rect = sibling.node.getBoundingClientRect()
+      sibling.left = rect.left - rail.left + list.scrollLeft
+      sibling.width = rect.width
+      const workspaceId = sibling.node.dataset.workspaceId
+      if (workspaceId) workspaceHeaders.set(workspaceId, sibling.node)
+    }
+    const sourceWidth = siblings[sourceIndex]!.width
+    tabStep = sourceWidth + (parseFloat(getComputedStyle(list).getPropertyValue('--tabs-gap')) || 0)
+    slots = group.map(({ left, width }, index) => ({
+      left, width, landing: index > from ? left + width - sourceWidth : left,
+    }))
     grabbing = true
     list.dataset.reordering = ''
     item.dataset.dragging = ''
@@ -147,6 +273,23 @@ export function startTabPointerDrag(
     return true
   }
 
+  function clearPreview(): void {
+    if (previewCleared) return
+    previewCleared = true
+    delete list.dataset.reordering
+    for (const { node } of siblings) {
+      if (node !== item) node.style.removeProperty('transform')
+    }
+  }
+
+  function releaseHold(): void {
+    if (!holding) return
+    holding = false
+    clearPreview()
+    delete item.dataset.dragging
+    item.style.removeProperty('transform')
+  }
+
   function finish(commit: boolean, animate = true): void {
     if (finished) return
     finished = true
@@ -157,27 +300,31 @@ export function startTabPointerDrag(
     if (item.hasPointerCapture(pointer)) item.releasePointerCapture(pointer)
     if (!grabbing) return
     const settle = animate && list.isConnected && !matchMedia('(prefers-reduced-motion: reduce)').matches
-    const before = settle ? nodes.map(node => node.getBoundingClientRect().left) : []
+    const before = settle ? siblings.map(({ node }) => node.getBoundingClientRect().left) : []
     try {
-      if (commit && overGroup && sameList()) options.onCommit(destination)
+      if (commit && sameList()) {
+        if (workspaceTarget && options.onWorkspaceCommit) {
+          const transfer = options.onWorkspaceCommit(workspaceTarget.id, item.getBoundingClientRect().left, beforeId, clearPreview)
+          // Keep the source under the pointer until the host replaces the session.
+          holding = true
+          void transfer.then(releaseHold, releaseHold)
+        } else if (canSortWithinGroup && group.length > 1) options.onCommit(destination)
+      }
     } finally {
-      delete list.dataset.reordering
-      delete item.dataset.dragging
-      for (const node of nodes) node.style.removeProperty('transform')
+      workspaceTarget?.element.removeAttribute('data-dsh-tab-workspace-drop')
+      if (!holding) {
+        clearPreview()
+        delete item.dataset.dragging
+        item.style.removeProperty('transform')
+      }
       // FLIP from the actual on-screen positions, including interrupted neighbor transitions.
-      const after = settle ? nodes.map(node => node.getBoundingClientRect().left) : []
+      const after = settle && !holding ? siblings.map(({ node }) => node.getBoundingClientRect().left) : []
       for (let i = 0; i < after.length; i++) {
         const delta = before[i]! - after[i]!
-        const node = nodes[i]!
-        if (Math.abs(delta) < 0.5 || !node.isConnected || node.parentElement !== list) continue
-        const animation = node.animate([{ transform: `translateX(${delta}px)` }, { transform: 'translateX(0)' }], {
-          duration: 145, easing: 'cubic-bezier(.2,.75,.25,1)',
-        })
-        animations.push(animation)
-        if (node === item) {
-          item.dataset.settling = ''
-          animation.onfinish = animation.oncancel = () => { delete item.dataset.settling }
-        }
+        const node = siblings[i]!.node
+        if (!node.isConnected || node.parentElement !== list) continue
+        const animation = animateTabLanding(node, delta, node === item)
+        if (animation) animations.push(animation)
       }
     }
   }
@@ -185,9 +332,11 @@ export function startTabPointerDrag(
   const structure = new MutationObserver(() => { if (!sameList()) finish(false, false) })
   const resize = new ResizeObserver(() => {
     if (list.clientWidth !== viewportWidth
-      || siblings.some(({ node }, index) => node.getBoundingClientRect().width !== siblingWidths[index])) finish(false, false)
+      || siblings.some(({ node, width }) => node.getBoundingClientRect().width !== width)) finish(false, false)
   })
-  for (const { node } of siblings) structure.observe(node, { attributes: true, attributeFilter: ['data-tab-workspace'] })
+  for (const { node } of siblings) {
+    structure.observe(node, { attributes: true, attributeFilter: ['data-tab-workspace', 'data-tab-panel'] })
+  }
   for (let ancestor: Element | null = list; ancestor; ancestor = ancestor.parentElement) {
     structure.observe(ancestor, { childList: true })
   }
@@ -198,7 +347,11 @@ export function startTabPointerDrag(
     y = move.clientY
     if (!grabbing) {
       const horizontal = Math.abs(x - startX)
-      if (horizontal < 5 || horizontal < Math.abs(y - startY) || !overRail(y) || !begin()) return
+      const vertical = Math.abs(y - startY)
+      const moved = options.workspaceAt
+        ? Math.max(horizontal, vertical) >= 5
+        : horizontal >= 5 && horizontal >= vertical && overRail(y)
+      if (!moved || !begin()) return
     }
     move.preventDefault()
     schedule()
@@ -206,7 +359,7 @@ export function startTabPointerDrag(
   window.addEventListener('pointerup', up => {
     if (up.pointerId !== pointer || up.button !== 0) return
     if (grabbing) {
-      if (!overRail(up.clientY)) return finish(false)
+      if (!options.workspaceAt && !overRail(up.clientY)) return finish(false)
       x = up.clientX
       y = up.clientY
       cancelAnimationFrame(frame)
@@ -232,6 +385,7 @@ export function startTabPointerDrag(
 
   return () => {
     finish(false, false)
+    releaseHold()
     clickGuard.abort()
     for (const animation of animations) animation.cancel()
   }

@@ -1,8 +1,9 @@
 export declare const NS = "dsh-tab-plugin";
 export declare const zh: {
-    readonly 'tabs.label': "会话标签页";
+    readonly 'tabs.label': "标签页";
     readonly 'empty.title': "没有打开的会话";
     readonly 'empty.hint': "从左侧栏打开已有会话或新建会话。";
+    readonly 'error.moveWorkspace': "无法移动空白会话，原标签已保留。";
     readonly 'workspace.ungrouped': "未分组";
     readonly 'group.collapse': "收起「{name}」";
     readonly 'group.expand': "展开「{name}」（{count} 个标签页）";
@@ -13,6 +14,9 @@ export declare const zh: {
     readonly 'tab.running': "进行中";
     readonly 'tab.unread': "已完成，未查看";
     readonly 'tab.failed': "运行出错，未查看";
+    readonly 'tab.refresh': "刷新会话";
+    readonly 'tab.refreshing': "正在刷新会话";
+    readonly 'toast.refreshDone': "会话已刷新";
     readonly 'tab.close': "关闭标签页";
     readonly 'tab.create': "新建会话";
     readonly 'update.available': "有新版本";
@@ -21,9 +25,9 @@ export declare const zh: {
     readonly 'about.title': "会话标签栏";
     readonly 'about.description': "给 DSH 加上会话标签栏，像浏览器一样，每个会话一个标签，高效切换。";
     readonly 'about.close': "关闭介绍";
-    readonly 'about.storage': "数据保存在本地";
-    readonly 'about.storageDescription': "打开的标签、顺序和分组折叠状态保存在当前窗口，刷新后可恢复。会话内容由 DSH 管理。";
-    readonly 'about.github': "GitHub 源码";
+    readonly 'about.storage': "数据安全";
+    readonly 'about.storageDescription': "标签栏数据保存在本地。刷新当前窗口后，打开的标签、排列顺序和分组折叠状态都会自动恢复。";
+    readonly 'about.github': "GitHub 开源";
     readonly 'about.authorPlugins': "作者的其他插件";
     readonly 'about.pluginGuide': "安装说明";
     readonly 'about.pluginActionLabel': "{name} · {action}";
@@ -39,6 +43,7 @@ export declare const zh: {
     readonly 'about.browserTimelineDescription': "为 ChatGPT、Gemini、DeepSeek 等网页添加对话时间轴、收藏夹和提示词库。";
     readonly 'error.create': "未能新建会话，请重试。";
     readonly 'error.open': "未能打开会话，请重试。";
+    readonly 'error.refresh': "未能刷新会话，请重试。";
     readonly 'error.close': "未能关闭标签页，请重试。";
 };
 export type TabKey = keyof typeof zh;
