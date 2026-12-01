@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./docs/tab-mark-index.png" alt="Tab plugin logo" width="96" height="96">
+
 # dsh-tab-plugin
 
 **Session tabs for [DeepSeek Harness](https://deepseek-harness.github.io/deepseek-harness/)**
