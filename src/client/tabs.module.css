@@ -320,6 +320,13 @@
 
 .item[data-active] .tab { font-weight: 500; }
 
+.tabCaption {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
 .title {
   min-width: 0;
   overflow: hidden;
@@ -333,7 +340,7 @@
   transform: translateY(-50%);
 }
 
-.tab > .unread {
+.unread {
   flex: none;
   pointer-events: none;
   animation: unread-in 200ms var(--ds-ease-out, ease-out);
@@ -343,13 +350,23 @@
   from { opacity: 0; transform: scale(0.4); }
 }
 
-.status {
+.conversationIcon, .status {
   flex: none;
   width: 14px;
   height: 14px;
+  pointer-events: none;
+}
+
+.conversationIcon {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.status {
   overflow: visible;
   color: var(--dsw-static-deepseek-450, #4d6bfe);
-  pointer-events: none;
 }
 
 .status circle {
@@ -590,8 +607,16 @@
 
 @media (prefers-reduced-motion: reduce) {
   .statusArc { animation: none; stroke-dasharray: 70 100; }
-  .tab > .unread { animation: none; }
+  .unread { animation: none; }
   .hint { animation: none; }
+}
+
+@container dsh-session-tab (max-width: 108px) {
+  .strip .tab {
+    column-gap: 4px;
+    padding-inline-start: 7px;
+  }
+  .tabCaption { gap: 2px; }
 }
 
 @container (max-width: 520px) {

@@ -472,10 +472,15 @@ function OpenTabStrip({ controller, menu: menuBridge, installer, updates, t, sna
               <circle className={css.statusTrack} cx="8" cy="8" r="6" />
               <circle className={css.statusArc} cx="8" cy="8" r="6" pathLength="100" />
             </svg>
-          ) : tab.unread && (
-            <StateDot className={css.unread} state={tab.unread === 'failed' ? 'error' : 'done'} size={14} />
+          ) : (
+            <svg className={css.conversationIcon} viewBox="0 0 16 16" aria-hidden="true" data-dsh-tab-plugin="conversation-icon">
+              <path d="M4 3h8a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H6.5L3 13.5v-2.8a2 2 0 0 1-1-1.7V5a2 2 0 0 1 2-2Z" />
+            </svg>
           )}
-          <span className={css.title}>{title}</span>
+          <span className={css.tabCaption}>
+            {tab.unread && <StateDot className={css.unread} state={tab.unread === 'failed' ? 'error' : 'done'} size={8} />}
+            <span className={css.title}>{title}</span>
+          </span>
         </button>
         <button
           className={css.close} type="button" title={closeLabel} aria-label={closeLabel}
