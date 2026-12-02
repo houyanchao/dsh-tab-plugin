@@ -6,7 +6,7 @@ declare module '@deepseek-ai/cordis' {
   }
 }
 
-export const TIMELINE_PACKAGE = 'dsh-timeline'
+export const TAB_BAR_PACKAGE = 'dsh-tab-bar'
 
 const npmRegistry = 'https://registry.npmjs.org/'
 const publishedVersion = /^\d+\.\d+\.\d+(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i
@@ -14,11 +14,12 @@ const publishedVersion = /^\d+\.\d+\.\d+(?:-[\da-z-]+(?:\.[\da-z-]+)*)?(?:\+[\da
 interface InstallState {
   readonly inventory: 'unavailable' | 'loading' | 'ready' | 'failed'
   readonly installed: boolean
+  readonly enabled: boolean | null
   readonly pending: boolean
   readonly error: { message?: string, problem?: string } | null
 }
 
-export interface TimelineInstaller {
+export interface TabBarInstaller {
   getSnapshot(): InstallState
   subscribe(listener: () => void): () => void
   refresh(): Promise<void>
@@ -31,6 +32,7 @@ type Inspection = { status: 'refused', problem: string, reason: string }
 interface Bundle {
   name: string
   installed: boolean
+  enabled?: boolean
   availability: 'profile' | 'installation' | 'missing'
 }
 interface ChangeResult {
@@ -59,8 +61,8 @@ function rpcValue<T>(reply: Reply<T>): T {
 }
 
 // Uses the same inspection and install flow as dsh-use-chatgpt, for one package.
-export function createTimelineInstaller(ctx: Context): TimelineInstaller {
-  const initial: InstallState = { inventory: 'unavailable', installed: false, pending: false, error: null }
+export function createTabBarInstaller(ctx: Context): TabBarInstaller {
+  const initial: InstallState = { inventory: 'unavailable', installed: false, enabled: null, pending: false, error: null }
   const listeners = new Set<() => void>()
   let state = initial
   let connection: { manager: PluginRemote['pluginManager'] } | undefined
@@ -78,9 +80,10 @@ export function createTimelineInstaller(ctx: Context): TimelineInstaller {
     try {
       const bundles = rpcValue(await connection.manager.listBundles())
       if (current !== revision) return
-      const installed = bundles.some(bundle => bundle.name === TIMELINE_PACKAGE
-        && (bundle.installed || bundle.availability === 'profile' || bundle.availability === 'installation'))
-      update({ inventory: 'ready', installed, error: installed ? null : state.error })
+      const bundle = bundles.find(bundle => bundle.name === TAB_BAR_PACKAGE)
+      const installed = !!bundle && (bundle.installed
+        || bundle.availability === 'profile' || bundle.availability === 'installation')
+      update({ inventory: 'ready', installed, enabled: bundle?.enabled ?? null, error: installed ? null : state.error })
     } catch {
       if (current === revision) update({ inventory: 'failed' })
     }
@@ -117,25 +120,25 @@ export function createTimelineInstaller(ctx: Context): TimelineInstaller {
     const { manager } = active
     update({ pending: true, error: null })
     try {
-      const info = rpcValue(await manager.inspect(TIMELINE_PACKAGE, { registry: npmRegistry }))
+      const info = rpcValue(await manager.inspect(TAB_BAR_PACKAGE, { registry: npmRegistry }))
       if (active !== connection) return
       if (info.status !== 'accepted') {
         update({ error: { message: info.reason, problem: info.problem } })
         return
       }
-      if (info.registry !== npmRegistry || info.name !== TIMELINE_PACKAGE || info.bundle !== true
+      if (info.registry !== npmRegistry || info.name !== TAB_BAR_PACKAGE || info.bundle !== true
         || typeof info.version !== 'string' || !publishedVersion.test(info.version)) throw new Error()
 
       const requestId = globalThis.crypto?.randomUUID?.()
       const options: InstallOptions = {
         registry: npmRegistry,
         enabled: true,
-        expected: { name: TIMELINE_PACKAGE, version: info.version },
+        expected: { name: TAB_BAR_PACKAGE, version: info.version },
         ...(requestId && { requestId }),
       }
       let result: ChangeResult | null
       try {
-        result = rpcValue(await manager.installBundle(TIMELINE_PACKAGE + '@' + info.version, options))
+        result = rpcValue(await manager.installBundle(TAB_BAR_PACKAGE + '@' + info.version, options))
       } catch (error) {
         // A lost reply can leave the install running. Join the same request.
         if (!requestId || active !== connection) throw error

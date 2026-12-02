@@ -7,7 +7,6 @@
   --about-hover: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
   --about-focus: var(--dsw-focus-ring-color, Highlight);
   --about-gutter: clamp(16px, 4vw, 24px);
-  --about-inset: 12px;
   box-sizing: border-box;
   inline-size: 480px;
   max-inline-size: calc(100% - 24px);
@@ -32,13 +31,11 @@
 
 .header {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
-  padding: 18px var(--about-gutter) 10px;
+  padding: 16px var(--about-gutter) 0;
 }
-
-.mark { display: block; }
 
 .header h2 {
   margin: 0;
@@ -78,173 +75,61 @@
   overscroll-behavior: contain;
 }
 
-.content { padding: 0 var(--about-gutter) 18px; }
-
-.intro, .storage p, .pluginRow p {
-  overflow-wrap: anywhere;
-  word-break: keep-all;
-}
-
-.intro {
-  max-inline-size: 25em;
-  margin: 0 0 15px;
+.content {
+  padding: 0 var(--about-gutter) 24px;
   color: var(--about-muted);
   font-size: 14px;
   line-height: 1.55;
-  text-wrap: balance;
-}
-
-.storage {
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr);
-  gap: 10px;
-  padding: 12px var(--about-inset);
-  border-radius: 10px;
-  background: var(--about-soft);
-}
-
-.storage > svg { inline-size: 20px; }
-
-.storage h3, .recommend h3, .pluginRow strong {
-  margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.storage p, .pluginRow p {
-  margin: 4px 0 0;
-  color: var(--about-muted);
-  font-size: 13px;
-  line-height: 1.55;
-  text-wrap: pretty;
-}
-
-.repository, .pluginAction {
-  color: var(--about-text);
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 1.4;
-  text-decoration: none;
-}
-
-.repository {
-  box-sizing: border-box;
-  display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 10px;
-  min-block-size: 40px;
-  margin-block: 5px 9px;
-  padding: 6px var(--about-inset);
-  border-radius: 8px;
-}
-
-.repoIcon {
-  inline-size: 18px;
-  justify-self: center;
-  color: var(--about-muted);
-}
-
-.repositoryText {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 2px 12px;
-}
-
-.repositoryTitle { font-weight: 600; }
-
-.address {
   overflow-wrap: anywhere;
-  color: var(--about-muted);
+}
+
+.date {
+  display: block;
+  margin-block: 2px 16px;
   font-size: 12px;
-  font-weight: 400;
 }
 
-.arrow {
-  flex: none;
-  inline-size: 13px;
-  color: var(--about-muted);
+.content p { margin: 8px 0 0; }
+.content .intro { color: var(--about-text); }
+
+.actions {
+  margin-block-start: 20px;
 }
 
-.recommend {
-  container-type: inline-size;
-  padding-block-start: 12px;
-  border-block-start: 1px solid var(--about-edge);
-}
-
-.pluginList {
-  margin: 9px 0 0;
-  padding-inline: var(--about-inset);
-  border: 1px solid var(--about-edge);
-  border-radius: 12px;
-  list-style: none;
-}
-
-.pluginRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 8px 10px;
-  padding-block: 12px;
-  overflow-wrap: anywhere;
-}
-
-.pluginRow + .pluginRow { border-block-start: 1px solid var(--about-edge); }
-
-.pluginActions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.pluginAction {
+.primary {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 3px;
-  min-block-size: 32px;
-  padding-inline: 9px;
-  border: 1px solid var(--about-edge);
-  border-radius: 999px;
-  background: var(--dsw-static-neutral-bluish-1000, #0f1115);
-  color: #fff;
-  font-family: inherit;
-  white-space: nowrap;
+  min-block-size: 36px;
+  padding: 0 14px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--about-text);
+  color: var(--about-bg);
+  font: inherit;
+  font-weight: 600;
   cursor: pointer;
 }
 
-.pluginAction .arrow { color: currentColor; }
-
-.pluginAction:disabled {
-  border-color: transparent;
+.primary:disabled {
   background: var(--about-soft);
   color: var(--about-muted);
   cursor: default;
 }
 
-.pluginRow .installError {
-  grid-column: 1 / -1;
+.content .error {
+  margin-block-start: 12px;
   color: var(--dsw-alias-state-warn-label, var(--about-text));
 }
 
-.installError a { color: inherit; }
-
-.close:focus-visible, .repository:focus-visible, .pluginAction:focus-visible {
+.close:focus-visible, .primary:focus-visible {
   outline: 2px solid var(--about-focus);
   outline-offset: 2px;
 }
 
 @media (hover: hover) {
-  .close:hover, .repository:hover { background: var(--about-hover); }
-
-  .pluginAction:not(:disabled):hover { background: var(--dsw-static-neutral-bluish-850, #2c2c2e); }
-}
-
-@container (max-width: 370px) {
-  .pluginRow { grid-template-columns: minmax(0, 1fr); }
+  .close:hover { background: var(--about-hover); }
+  .primary:not(:disabled):hover { background: color-mix(in srgb, var(--about-text) 85%, var(--about-bg)); }
 }
 
 @media (prefers-reduced-motion: no-preference) {

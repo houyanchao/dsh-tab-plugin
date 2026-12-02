@@ -7,7 +7,8 @@ import { createTabController, EMPTY_PANEL_ID, type SessionStatusSource } from '.
 import { EmptyPanel } from './EmptyPanel.tsx'
 import { createTabMenuBridge, workspacePinLabels, type HostContextMenus } from './tabMenu.ts'
 import { TabStrip } from './TabStrip.tsx'
-import { createTimelineInstaller } from './timelineInstaller.ts'
+import { createTabBarInstaller, type TabBarInstaller } from './tabBarInstaller.ts'
+import { watchLegacyTabs } from './legacyTabs.ts'
 import { createNavigationTabs } from './navigationTabs.tsx'
 import { monitorPluginUpdates } from './updates.ts'
 import { WorkspaceLabel } from './WorkspaceLabel.tsx'
@@ -22,8 +23,12 @@ declare module '@deepseek-ai/dsh-client-ui-slots' {
 export const inject = ['slots', 'locale', 'sessions', 'workspaces', 'uiWorkspace', 'layout']
 
 export function apply(ctx: Context): void {
+  const installer = createTabBarInstaller(ctx)
+  watchLegacyTabs(ctx, installer, scope => mountLegacyTabs(scope, installer))
+}
+
+function mountLegacyTabs(ctx: Context, installer: TabBarInstaller): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'dsh-tab-plugin: locale')
-  const installer = createTimelineInstaller(ctx)
   const navigation = createNavigationTabs(ctx)
   const updates = monitorPluginUpdates(ctx)
   ctx.slots.inject('main', () => {

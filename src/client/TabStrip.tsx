@@ -7,7 +7,7 @@ import { EMPTY_PANEL_ID, type SessionTab, type TabController, type TabSnapshot }
 import type { TabKey } from './locales.ts'
 import { AboutButton } from './AboutDialog.tsx'
 import { NavigationIcon, type NavigationTab, type NavigationTabs } from './navigationTabs.tsx'
-import type { TimelineInstaller } from './timelineInstaller.ts'
+import type { TabBarInstaller } from './tabBarInstaller.ts'
 import { npmPluginUrl, type PluginUpdateStore } from './updates.ts'
 import { TabSurface } from './TabSurface.tsx'
 import { animateTabLanding, sidebarWorkspaceDrop, startTabPointerDrag } from './tabDrag.ts'
@@ -93,7 +93,7 @@ function useTabMount(navigationPage: boolean): { seat: HTMLDivElement } | null {
 export interface TabStripProps extends Pick<PropsRuntime<'shell.overlay'>, 'usePanelInfo'> {
   controller: TabController
   menu: TabMenuBridge
-  installer: TimelineInstaller
+  installer: TabBarInstaller
   updates: PluginUpdateStore
   navigation: NavigationTabs
   t: Translate<TabKey>
