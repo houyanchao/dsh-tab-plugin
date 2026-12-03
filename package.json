@@ -1,7 +1,7 @@
 {
   "name": "dsh-tab-plugin",
   "version": "1.4.1",
-  "description": "像浏览器一样，每个会话一个标签，高效切换。",
+  "description": "像用浏览器一样管理对话。每个对话一个标签页，点一下就能切换。",
   "icon": "./docs/tab-mark-index.png",
   "keywords": [
     "deepseek",

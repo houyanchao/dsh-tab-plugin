@@ -4,7 +4,7 @@
 
 ### [DSH](https://deepseek-harness.github.io/deepseek-harness/) 会话标签栏插件
 
-像浏览器一样，每个会话一个标签，高效切换。
+像用浏览器一样管理对话。每个对话一个标签页，点一下就能切换。
 
 [![DSH Plugin](https://img.shields.io/badge/DeepSeek%20Harness-plugin-6128FF)](https://deepseek-harness.github.io/deepseek-harness/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](./LICENSE)
